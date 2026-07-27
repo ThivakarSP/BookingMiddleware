@@ -1,5 +1,7 @@
 README.md
 pyproject.toml
+src/anomaly/detector.py
+src/anomaly/feature_extractor.py
 src/anomaly_detector/alerts.py
 src/anomaly_detector/detector.py
 src/anomaly_detector/feature_extractor.py
@@ -26,6 +28,8 @@ src/fraud_scoring/pre_filter.py
 src/gateway/api.py
 src/gateway/middleware.py
 src/gateway/request_schema.py
+src/workers/booking_worker.py
+src/workers/fraud_worker.py
 tests/test_anomaly_detector.py
 tests/test_concurrency_controller.py
 tests/test_engine.py

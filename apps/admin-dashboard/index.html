@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Admin Dashboard — Booking Middleware Platform</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #0f172a; color: #e2e8f0; padding: 24px; }
+  h1 { font-size: 1.5rem; font-weight: 600; margin-bottom: 4px; }
+  .subtitle { color: #94a3b8; font-size: 0.85rem; margin-bottom: 24px; }
+  h2 { font-size: 1.1rem; font-weight: 500; margin-bottom: 12px; color: #38bdf8; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; margin-bottom: 24px; }
+  .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.3); }
+  table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #334155; }
+  th { color: #94a3b8; font-weight: 500; text-transform: uppercase; font-size: 0.7rem; letter-spacing: 0.05em; }
+  tr:hover td { background: #1a2538; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.7rem; font-weight: 600; }
+  .badge-green { background: #065f4620; color: #34d399; border: 1px solid #065f46; }
+  .badge-yellow { background: #854d0e20; color: #fbbf24; border: 1px solid #854d0e; }
+  .badge-red { background: #7f1d1d20; color: #f87171; border: 1px solid #7f1d1d; }
+  .badge-blue { background: #1e3a5f20; color: #60a5fa; border: 1px solid #1e3a5f; }
+  .badge-purple { background: #3b076420; color: #a78bfa; border: 1px solid #3b0764; }
+  .stat-row { display: flex; justify-content: space-between; padding: 4px 0; }
+  .stat-label { color: #94a3b8; }
+  .stat-value { font-weight: 600; }
+  .refresh-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+  .refresh-bar button { background: #3b82f6; color: #fff; border: none; padding: 6px 16px; border-radius: 6px; cursor: pointer; font-size: 0.8rem; }
+  .refresh-bar button:hover { background: #2563eb; }
+  .refresh-bar .status { color: #94a3b8; font-size: 0.8rem; }
+  .loading { color: #64748b; text-align: center; padding: 20px; }
+  .nav-links { display: flex; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
+  .nav-links a { color: #94a3b8; text-decoration: none; font-size: 0.85rem; padding: 4px 12px; border-radius: 6px; border: 1px solid #334155; }
+  .nav-links a:hover { color: #e2e8f0; border-color: #38bdf8; }
+  pre { background: #0f172a; padding: 8px; border-radius: 6px; font-size: 0.75rem; overflow-x: auto; max-height: 150px; }
+</style>
+</head>
+<body>
+<h1>&#x1F5A5;&#xFE0F; Booking Middleware Platform</h1>
+<div class="subtitle">Admin Dashboard — Real-time monitoring of bookings, rate limits, fraud scoring, anomaly detection &amp; queue</div>
+<div class="nav-links">
+  <a href="/apps/admin-dashboard/">&#x1F4CA; Dashboard</a>
+  <a href="/apps/seat-booking-vendor/">&#x1F4BA; Seat Booking Demo</a>
+  <a href="/apps/capacity-booking-vendor/">&#x1F39F;&#xFE0F; Capacity Booking Demo</a>
+</div>
+<div class="refresh-bar">
+  <span class="status" id="refreshStatus">Auto-refreshing every 5s</span>
+  <button onclick="refreshAll()">&#x1F504; Refresh Now</button>
+</div>
+
+<div class="grid">
+  <div class="card" id="statsCard">
+    <h2>&#x1F4E6; Booking Stats</h2>
+    <div id="statsContent" class="loading">Loading...</div>
+  </div>
+  <div class="card" id="rateLimitsCard">
+    <h2>&#x1F6A6; Rate Limits</h2>
+    <div id="rateLimitsContent" class="loading">Loading...</div>
+  </div>
+  <div class="card" id="fraudCard">
+    <h2>&#x1F6E1;&#xFE0F; Fraud Scores</h2>
+    <div id="fraudContent" class="loading">Loading...</div>
+  </div>
+  <div class="card" id="anomalyCard">
+    <h2>&#x1F6A8; Anomaly Alerts</h2>
+    <div id="anomalyContent" class="loading">Loading...</div>
+  </div>
+  <div class="card" id="queueCard">
+    <h2>&#x1F4E8; Queue Status</h2>
+    <div id="queueContent" class="loading">Loading...</div>
+  </div>
+  <div class="card" id="bookingsCard">
+    <h2>&#x1F4C4; Recent Bookings</h2>
+    <div id="bookingsContent" class="loading">Loading...</div>
+  </div>
+</div>
+
+<script>
+const API_BASE = '';
+
+async function fetchJSON(url) {
+  const res = await fetch(API_BASE + url);
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.json();
+}
+
+function formatTime(isoStr) {
+  if (!isoStr) return '\u2014';
+  const d = new Date(isoStr);
+  return d.toLocaleTimeString() + ' ' + d.toLocaleDateString();
+}
+
+function renderStats(data) {
+  const domains = data.domains || {};
+  let html = '<div>';
+  html += '<div class="stat-row"><span class="stat-label">Total Bookings</span><span class="stat-value">' + data.total_bookings + '</span></div>';
+  Object.entries(domains).forEach(function(_ref) {
+    var name = _ref[0], s = _ref[1];
+    html += '<div style="margin-top:10px;"><strong style="color:#38bdf8;">' + name + '</strong></div>';
+    html += '<div class="stat-row"><span class="stat-label">Total</span><span class="stat-value">' + s.total + '</span></div>';
+    html += '<div class="stat-row"><span class="stat-label">Pending</span><span class="stat-value"><span class="badge badge-yellow">' + s.pending + '</span></span></div>';
+    html += '<div class="stat-row"><span class="stat-label">Confirmed</span><span class="stat-value"><span class="badge badge-green">' + s.confirmed + '</span></span></div>';
+    html += '<div class="stat-row"><span class="stat-label">Cancelled</span><span class="stat-value"><span class="badge badge-red">' + s.cancelled + '</span></span></div>';
+    html += '<div class="stat-row"><span class="stat-label">Expired</span><span class="stat-value"><span class="badge badge-purple">' + s.expired + '</span></span></div>';
+  });
+  html += '</div>';
+  document.getElementById('statsContent').innerHTML = html;
+}
+
+function renderRateLimits(data) {
+  if (!data || data.length === 0) {
+    document.getElementById('rateLimitsContent').innerHTML = '<div style="color:#64748b;text-align:center;">No rate limit states yet</div>';
+    return;
+  }
+  var html = '<table><thead><tr><th>Scope</th><th>Key</th><th>Limit</th><th>Usage</th><th>Window</th></tr></thead><tbody>';
+  data.forEach(function(r) {
+    html += '<tr><td>' + r.scope + '</td><td style="font-size:0.7rem;">' + r.scope_key + '</td><td>' + r.current_limit + '</td><td>' + r.current_usage + '</td><td>' + formatTime(r.window_start) + '</td></tr>';
+  });
+  html += '</tbody></table>';
+  document.getElementById('rateLimitsContent').innerHTML = html;
+}
+
+function renderFraud(data) {
+  if (!data || data.length === 0) {
+    document.getElementById('fraudContent').innerHTML = '<div style="color:#64748b;text-align:center;">No fraud scores yet</div>';
+    return;
+  }
+  var html = '<table><thead><tr><th>Pre-Filter</th><th>LLM Score</th><th>Reasoning</th><th>Time</th></tr></thead><tbody>';
+  data.forEach(function(r) {
+    var badgeClass = r.pre_filter_result === 'block' ? 'badge-red' : r.pre_filter_result === 'flag' ? 'badge-yellow' : 'badge-green';
+    html += '<tr><td><span class="badge ' + badgeClass + '">' + r.pre_filter_result + '</span></td><td>' + (r.llm_score != null ? r.llm_score.toFixed(2) : '\u2014') + '</td><td style="font-size:0.7rem;">' + (r.llm_reasoning || '\u2014') + '</td><td>' + formatTime(r.created_at) + '</td></tr>';
+  });
+  html += '</tbody></table>';
+  document.getElementById('fraudContent').innerHTML = html;
+}
+
+function renderAnomalies(data) {
+  if (!data || data.length === 0) {
+    document.getElementById('anomalyContent').innerHTML = '<div style="color:#64748b;text-align:center;">No anomaly alerts yet</div>';
+    return;
+  }
+  var html = '<table><thead><tr><th>Type</th><th>Scope</th><th>Severity</th><th>Details</th><th>Time</th></tr></thead><tbody>';
+  data.forEach(function(r) {
+    var sevClass = r.severity === 'high' ? 'badge-red' : r.severity === 'medium' ? 'badge-yellow' : 'badge-blue';
+    html += '<tr><td>' + r.anomaly_type + '</td><td>' + r.scope + '</td><td><span class="badge ' + sevClass + '">' + r.severity + '</span></td><td><pre>' + JSON.stringify(r.details) + '</pre></td><td>' + formatTime(r.detected_at) + '</td></tr>';
+  });
+  html += '</tbody></table>';
+  document.getElementById('anomalyContent').innerHTML = html;
+}
+
+function renderQueue(data) {
+  var queues = data.queues || {};
+  var html = '<div>';
+  html += '<div class="stat-row"><span class="stat-label">Total Queue Depth</span><span class="stat-value">' + data.total_depth + '</span></div>';
+  Object.entries(queues).forEach(function(_ref2) {
+    var name = _ref2[0], depth = _ref2[1];
+    html += '<div class="stat-row"><span class="stat-label">' + name + '</span><span class="stat-value">' + depth + '</span></div>';
+  });
+  html += '</div>';
+  document.getElementById('queueContent').innerHTML = html;
+}
+
+function renderBookings(data) {
+  if (!data || data.length === 0) {
+    document.getElementById('bookingsContent').innerHTML = '<div style="color:#64748b;text-align:center;">No bookings yet</div>';
+    return;
+  }
+  var html = '<table><thead><tr><th>ID</th><th>Domain</th><th>Resource</th><th>User</th><th>Status</th><th>Created</th></tr></thead><tbody>';
+  data.forEach(function(r) {
+    var statusClass = r.status === 'confirmed' ? 'badge-green' : r.status === 'pending' ? 'badge-yellow' : r.status === 'cancelled' ? 'badge-red' : 'badge-purple';
+    html += '<tr><td style="font-size:0.65rem;">' + r.id.substring(0, 8) + '...</td><td>' + r.domain + '</td><td>' + r.resource_id + '</td><td>' + r.user_id + '</td><td><span class="badge ' + statusClass + '">' + r.status + '</span></td><td>' + formatTime(r.created_at) + '</td></tr>';
+  });
+  html += '</tbody></table>';
+  document.getElementById('bookingsContent').innerHTML = html;
+}
+
+async function refreshAll() {
+  document.getElementById('refreshStatus').textContent = 'Refreshing...';
+  try {
+    var results = await Promise.all([
+      fetchJSON('/admin/stats').then(renderStats).catch(function(e) { document.getElementById('statsContent').innerHTML = '<div style="color:#f87171;">Error: ' + e.message + '</div>'; }),
+      fetchJSON('/admin/rate-limits').then(renderRateLimits).catch(function(e) { document.getElementById('rateLimitsContent').innerHTML = '<div style="color:#f87171;">Error: ' + e.message + '</div>'; }),
+      fetchJSON('/admin/fraud-scores').then(renderFraud).catch(function(e) { document.getElementById('fraudContent').innerHTML = '<div style="color:#f87171;">Error: ' + e.message + '</div>'; }),
+      fetchJSON('/admin/anomaly-alerts').then(renderAnomalies).catch(function(e) { document.getElementById('anomalyContent').innerHTML = '<div style="color:#f87171;">Error: ' + e.message + '</div>'; }),
+      fetchJSON('/admin/queue-status').then(renderQueue).catch(function(e) { document.getElementById('queueContent').innerHTML = '<div style="color:#f87171;">Error: ' + e.message + '</div>'; }),
+      fetchJSON('/admin/bookings').then(renderBookings).catch(function(e) { document.getElementById('bookingsContent').innerHTML = '<div style="color:#f87171;">Error: ' + e.message + '</div>'; })
+    ]);
+    document.getElementById('refreshStatus').textContent = 'Last updated: ' + new Date().toLocaleTimeString();
+  } catch (e) {
+    document.getElementById('refreshStatus').textContent = 'Refresh failed: ' + e.message;
+  }
+}
+
+// Auto-refresh every 5 seconds
+setInterval(refreshAll, 5000);
+refreshAll();
+</script>
+</body>
+</html>

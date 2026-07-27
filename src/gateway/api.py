@@ -1,15 +1,20 @@
 import uuid
 import time
 import asyncio
+from typing import List, Dict, Any
+from datetime import datetime, timezone
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 from contextlib import asynccontextmanager
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker, Session
 from pathlib import Path
 
-from src.data.models import Base
+from src.data.models import (
+    Base, Booking, RateLimitState, FraudScore, AnomalyAlert
+)
 from src.engine.config_loader import load_domain_config
 from src.engine.booking_engine import BookingEngine
 from src.gateway.request_schema import BookingRequest, BookingResponse
@@ -135,6 +140,134 @@ def reserve(booking: BookingRequest, request: Request, db: Session = Depends(get
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
+
+# ──────────────────────────────────────────
+# Admin / Monitoring Endpoints
+# ──────────────────────────────────────────
+
+@app.get("/admin/stats")
+def admin_stats(db: Session = Depends(get_db)):
+    """Aggregated booking stats per domain + system-wide counts."""
+    now = datetime.now(timezone.utc)
+
+    # Per-domain breakdown
+    domains = list(ENGINES.keys())
+    per_domain = {}
+    for d in domains:
+        total = db.query(func.count(Booking.id)).filter(Booking.domain == d).scalar() or 0
+        pending = db.query(func.count(Booking.id)).filter(
+            Booking.domain == d, Booking.status == 'pending',
+            Booking.hold_expires_at > now
+        ).scalar() or 0
+        confirmed = db.query(func.count(Booking.id)).filter(
+            Booking.domain == d, Booking.status == 'confirmed'
+        ).scalar() or 0
+        cancelled = db.query(func.count(Booking.id)).filter(
+            Booking.domain == d, Booking.status == 'cancelled'
+        ).scalar() or 0
+        expired = db.query(func.count(Booking.id)).filter(
+            Booking.domain == d, Booking.status == 'expired'
+        ).scalar() or 0
+        per_domain[d] = {
+            "total": total, "pending": pending,
+            "confirmed": confirmed, "cancelled": cancelled, "expired": expired
+        }
+
+    # Global totals
+    total_all = sum(v["total"] for v in per_domain.values())
+    return {"domains": per_domain, "total_bookings": total_all}
+
+
+@app.get("/admin/rate-limits")
+def admin_rate_limits(db: Session = Depends(get_db)):
+    rows = db.query(RateLimitState).all()
+    return [
+        {
+            "id": str(r.id),
+            "scope": r.scope,
+            "scope_key": r.scope_key,
+            "current_limit": r.current_limit,
+            "current_usage": r.current_usage,
+            "window_start": r.window_start.isoformat() if r.window_start else None,
+            "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+        }
+        for r in rows
+    ]
+
+
+@app.get("/admin/fraud-scores")
+def admin_fraud_scores(db: Session = Depends(get_db)):
+    rows = db.query(FraudScore).order_by(FraudScore.created_at.desc()).limit(100).all()
+    return [
+        {
+            "id": str(r.id),
+            "booking_id": str(r.booking_id) if r.booking_id else None,
+            "pre_filter_result": r.pre_filter_result,
+            "llm_score": r.llm_score,
+            "llm_reasoning": r.llm_reasoning,
+            "scored_at": r.scored_at.isoformat() if r.scored_at else None,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in rows
+    ]
+
+
+@app.get("/admin/anomaly-alerts")
+def admin_anomaly_alerts(db: Session = Depends(get_db)):
+    rows = db.query(AnomalyAlert).order_by(AnomalyAlert.detected_at.desc()).limit(100).all()
+    return [
+        {
+            "id": str(r.id),
+            "detected_at": r.detected_at.isoformat() if r.detected_at else None,
+            "scope": r.scope,
+            "anomaly_type": r.anomaly_type,
+            "severity": r.severity,
+            "details": r.details,
+        }
+        for r in rows
+    ]
+
+
+@app.get("/admin/queue-status")
+def admin_queue_status():
+    """Return per-domain queue depths."""
+    domains = list(ENGINES.keys()) + ["fraud_scoring"]
+    depths = {}
+    for d in domains:
+        depths[d] = queue_client_instance.get_depth(d)
+    return {"queues": depths, "total_depth": queue_client_instance.get_total_depth()}
+
+
+@app.get("/admin/bookings")
+def admin_bookings(db: Session = Depends(get_db)):
+    rows = db.query(Booking).order_by(Booking.created_at.desc()).limit(200).all()
+    return [
+        {
+            "id": str(r.id),
+            "domain": r.domain,
+            "resource_id": r.resource_id,
+            "user_id": r.user_id,
+            "status": r.status,
+            "hold_expires_at": r.hold_expires_at.isoformat() if r.hold_expires_at else None,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in rows
+    ]
+
+
+# ──────────────────────────────────────────
+# Serve static apps
+# ──────────────────────────────────────────
+apps_dir = Path(__file__).resolve().parent.parent.parent / "apps"
+if apps_dir.is_dir():
+    from fastapi.responses import RedirectResponse
+    from starlette.staticfiles import StaticFiles as SM
+
+    app.mount("/apps", StaticFiles(directory=str(apps_dir), html=True), name="apps")
+
+    @app.get("/")
+    def root_redirect():
+        return RedirectResponse(url="/apps/admin-dashboard/")
 
 @app.get("/queue/{message_id}")
 def get_queue_status(message_id: str):
