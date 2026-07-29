@@ -1,249 +1,186 @@
-﻿# 🗂️ Booking Middleware Platform
+# Adaptive Booking Platform — Middleware
 
-A generic, domain-agnostic booking engine that serves as middleware between vendor front-end applications and backend resources. Supports multiple booking domains (seats, slots, capacity, standing events), adaptive rate limiting, fraud scoring, anomaly detection, and a queue-based overflow system — all through a single unified REST API.
-
----
-
-## 📋 Table of Contents
-
-- [Overview](#overview)
-- [Architecture](#architecture)
-- [Features](#features)
-- [Project Structure](#project-structure)
-- [Supported Domains](#supported-domains)
-- [Prerequisites](#prerequisites)
-- [Setup & Installation](#setup--installation)
-- [Running the Server](#running-the-server)
-- [API Reference](#api-reference)
-- [Configuration](#configuration)
-- [Frontend Apps](#frontend-apps)
-- [Testing](#testing)
+A domain-agnostic **ticket booking middleware** built with FastAPI. It sits between vendor frontends and backend resources, handling high-concurrency booking traffic through an in-memory queue, adaptive rate limiting, LLM-based fraud scoring, and statistical anomaly detection.
 
 ---
 
-## Overview
+## What This Is
 
-The Booking Middleware Platform is a Python/FastAPI service that provides a unified booking API capable of handling different types of resources across multiple domains. It handles the full booking lifecycle — reserve, commit, and cancel — while enforcing configurable rate limits, running fraud detection, detecting anomalies, and buffering overflow traffic via an in-memory queue.
+This is **not** a booking application. It is a **middleware layer** that any ticket service (seats, slots, capacity, standing events) can plug into via a single REST API. The middleware handles:
+
+- Concurrency control via per-user / per-IP / per-domain / global rate limits
+- Overflow queuing — rate-limited requests are buffered and retried, not dropped
+- Fraud detection in two stages: fast rule-based pre-filter + async LLM deep scoring (Gemini)
+- Statistical anomaly detection on booking patterns (volume spikes, user/resource concentration)
+- Adaptive rate limiting — an AIMD controller adjusts limits based on live latency and error signals
 
 ---
 
 ## Architecture
 
 ```
-┌────────────────────────────────────────────────────────────┐
-│                     Vendor Frontend Apps                    │
-│         (seat-booking-vendor / capacity-booking-vendor)     │
-└─────────────────────────────┬──────────────────────────────┘
-                              │ HTTP
-┌─────────────────────────────▼──────────────────────────────┐
-│                        FastAPI Gateway                      │
-│  ┌──────────────┐  ┌─────────────────┐  ┌───────────────┐  │
-│  │ Rate Limiter │  │ Fraud Pre-Filter│  │Metrics Middle.│  │
-│  └──────┬───────┘  └────────┬────────┘  └───────────────┘  │
-│         │                   │                               │
-│  ┌──────▼───────────────────▼────────────────────────────┐ │
-│  │                   Booking Engine                       │ │
-│  │  (seat_booking / slot_booking / capacity / standing)   │ │
-│  └──────────────────────────┬───────────────────────────--┘ │
-└─────────────────────────────┼──────────────────────────────┘
-                              │
-     ┌────────────────────────┼────────────────────────┐
-     │                        │                         │
-┌────▼──────┐     ┌───────────▼──────┐     ┌───────────▼────┐
-│  SQLite   │     │  In-Memory Queue  │     │ Anomaly/Fraud  │
-│    DB     │     │  (overflow buf.)  │     │ Worker Tasks   │
-└───────────┘     └──────────────────┘     └────────────────┘
+Vendor UIs  ──HTTP──►  FastAPI Gateway
+                            │
+                   ┌────────┴────────┐
+                   │                 │
+             Rate Limiter      Fraud Pre-Filter
+             (4 scopes)        (block / flag / pass)
+                   │                 │
+                   └────────┬────────┘
+                            │
+                     Booking Engine
+                  (reserve / commit / cancel)
+                            │
+              ┌─────────────┼──────────────┐
+              │             │              │
+           SQLite      In-Memory       Async Workers
+            (WAL)        Queue         ┌──────────────┐
+                      (overflow)       │ booking_worker│
+                                       │ fraud_worker  │
+                                       │ anomaly_detector│
+                                       │ controller_loop │
+                                       └──────────────┘
 ```
 
-**Key components:**
+### Component Map
 
-| Component | Description |
+| Path | Role |
 |---|---|
-| **Gateway** (`src/gateway/`) | FastAPI routes, request schemas, rate-limit middleware |
-| **Booking Engine** (`src/engine/`) | Domain-specific reserve / commit / cancel logic |
-| **Concurrency Controller** (`src/concurrency_controller/`) | Adaptive rate-limit signal collector and control loop |
-| **Queue Client** (`src/data/queue_client.py`) | In-memory FIFO queue for overflow buffering |
-| **Workers** (`src/workers/`) | Async workers that drain the overflow queue |
-| **Fraud Scoring** (`src/fraud_scoring/`) | Rule-based pre-filter + optional LLM scoring |
-| **Anomaly Detector** (`src/anomaly/`) | Background task that monitors booking patterns |
-| **Frontend Apps** (`apps/`) | Static vendor UIs served by FastAPI |
+| `src/gateway/api.py` | FastAPI routes, lifespan task startup |
+| `src/gateway/middleware.py` | Rate limiter — atomic upsert with window rollover |
+| `src/engine/booking_engine.py` | Reserve / commit / cancel with capacity enforcement |
+| `src/engine/domain_adapter.py` | Pydantic config model for domain YAML files |
+| `src/data/models.py` | SQLAlchemy models: Booking, RateLimitState, FraudScore, AnomalyAlert |
+| `src/data/queue_client.py` | Thread-safe in-memory FIFO queue with ack/nack/retry |
+| `src/workers/booking_worker.py` | Drains per-domain overflow queues |
+| `src/workers/fraud_worker.py` | Drains `fraud_scoring` queue, calls LLM, cancels high-risk bookings |
+| `src/fraud_scoring/pre_filter.py` | Rule-based filter: blacklist, impossible travel, suspicious flag |
+| `src/fraud_scoring/llm_scorer.py` | Gemini 2.5 Flash async scorer — returns `risk_score` + `risk_factors` |
+| `src/anomaly/detector.py` | Rolling-window μ+3σ spike detector per domain |
+| `src/concurrency_controller/controller.py` | AIMD control loop — adjusts rate limits every 5 s |
+| `src/concurrency_controller/policy.py` | AIMD policy: ×0.5 on stress, +10 on healthy |
+| `config/domains/*.yaml` | Per-domain rules (capacity, hold duration, cancellation policy) |
 
 ---
 
-## Features
-
-- ✅ **Multi-domain booking** — seat, slot, capacity, standing event domains out of the box
-- ✅ **Hold / commit / cancel lifecycle** — bookings are held for a configurable window before confirmation
-- ✅ **Adaptive rate limiting** — per-user, per-IP, per-domain, and global limits with automatic overflow queuing
-- ✅ **Fraud pre-filter** — configurable rule-based fraud scoring with block/flag/pass actions
-- ✅ **LLM fraud scoring** — optional asynchronous deep scoring for flagged bookings
-- ✅ **Anomaly detection** — background loop monitoring for unusual patterns
-- ✅ **Queue overflow** — rate-limited requests are automatically queued and retried
-- ✅ **Admin dashboard** — real-time stats, rate limits, fraud scores, anomaly alerts
-- ✅ **YAML-driven config** — add new domains or change rules without touching code
-
----
-
-## Project Structure
+## Booking Lifecycle
 
 ```
-booking-middleware-platform/
-├── apps/                          # Static frontend vendor applications
-│   ├── admin-dashboard/           # Admin monitoring dashboard
-│   ├── seat-booking-vendor/       # Seat booking vendor UI
-│   └── capacity-booking-vendor/   # Capacity booking vendor UI
-├── config/                        # YAML configuration files
-│   ├── domains/                   # Per-domain booking rules
-│   │   ├── seat_booking.yaml
-│   │   ├── slot_booking.yaml
-│   │   ├── capacity_booking.yaml
-│   │   └── standing_event.yaml
-│   ├── fraud_rules.yaml           # Fraud scoring rule definitions
-│   ├── anomaly_rules.yaml         # Anomaly detection thresholds
-│   └── rate_limit_defaults.yaml   # Rate limiting defaults
-├── src/                           # Application source code
-│   ├── gateway/                   # FastAPI routes and middleware
-│   ├── engine/                    # Core booking engine & config loader
-│   ├── data/                      # SQLAlchemy models and queue client
-│   ├── workers/                   # Async booking & fraud workers
-│   ├── fraud_scoring/             # Pre-filter and LLM scoring
-│   ├── anomaly/                   # Anomaly detection background task
-│   └── concurrency_controller/    # Adaptive rate-limit controller
-├── tests/                         # Test suite
-├── alembic.ini                    # Database migration config
-├── pyproject.toml                 # Python project config & dependencies
-├── .env.example                   # Environment variable template
-└── README.md
+POST /bookings
+    │
+    ├─ pre_filter → block  →  403 (logged to fraud_scores)
+    │
+    ├─ rate_limit → 429    →  enqueue(domain)  →  202 + message_id
+    │                              └─ booking_worker drains async
+    │
+    └─ engine.reserve()    →  200 pending booking
+            │
+            ├─ pre_filter == flag  →  enqueue(fraud_scoring)
+            │                              └─ fraud_worker → LLM score
+            │                                     └─ score ≥ 0.8 → cancel
+            │
+            └─ pre_filter == pass  →  FraudScore(pass) saved
+
+POST /bookings/{id}/commit  →  pending → confirmed
+POST /bookings/{id}/cancel  →  any     → cancelled
 ```
 
 ---
 
-## Supported Domains
+## Fraud Scoring (Two-Stage)
 
-| Domain | Unit | Hold Duration | Capacity Mode |
-|---|---|---|---|
-| `seat_booking` | Seat (e.g. `A-1`) | 15 minutes | Strict (no overbooking) |
-| `slot_booking` | Time slot | Configurable | Strict |
-| `capacity_booking` | Generic capacity unit | Configurable | Configurable |
-| `standing_event` | Standing admission | Configurable | Configurable |
+**Stage 1 — Pre-filter** (synchronous, every request):
+- Blocks known bad users (`blacklisted_users` in `fraud_rules.yaml`)
+- Blocks impossible travel (travel_time_mins / distance_km below threshold)
+- Flags `is_suspicious: true` in `extra_data` for async deep scoring
 
-New domains can be added by creating a YAML file in `config/domains/`.
-
----
-
-## Prerequisites
-
-- **Python** 3.10 or higher
-- **pip** (comes with Python)
-- **Node.js** 18+ (only if rebuilding the frontend apps)
-- **Git**
+**Stage 2 — LLM Scorer** (async, flagged bookings only):
+- Sends domain + user_id + extra_data to Gemini 2.5 Flash
+- Receives `risk_score` (0.0–1.0) and `risk_factors` list
+- If `risk_score ≥ 0.8` (configurable), the booking is cancelled automatically
+- Falls back to mock score `0.0` if `GEMINI_API_KEY` is not set
 
 ---
 
-## Setup & Installation
+## Anomaly Detection
 
-### 1. Clone the Repository
+Background task runs every `bucket_interval_seconds` (default 5 s). For each domain it extracts:
+- `volume` — booking count in the bucket
+- `user_concentration` — fraction of bookings from a single user
+- `resource_concentration` — fraction targeting a single resource
+- `max_user_velocity` — max bookings by one user in the bucket
+
+Any feature exceeding `μ + 3σ` of its rolling window (after a warmup period) triggers an `AnomalyAlert` stored in the DB and visible in the admin dashboard.
+
+---
+
+## Adaptive Rate Limiting
+
+Set `RATE_LIMIT_STRATEGY=adaptive` to enable. The controller loop runs every 5 s:
+
+| Condition | Action |
+|---|---|
+| p99 latency > 500 ms **or** error rate > 5% | Multiply limit × 0.5 |
+| p99 latency < 100 ms **and** error rate = 0% **and** queue depth ≤ 50 | Add +10 |
+| Otherwise | Hold current limit |
+
+Limits are bounded: global `[10, 5000]`, per_domain `[5, 1000]`.
+
+---
+
+## Setup
+
+### Prerequisites
+- Python 3.10+
+
+### Install
 
 ```bash
 git clone https://github.com/ThivakarSP/BookingMiddleware.git
 cd BookingMiddleware
-```
 
-### 2. Create a Virtual Environment
-
-```bash
-# Windows
 python -m venv venv
+# Windows:
 venv\Scripts\activate
-
-# macOS / Linux
-python -m venv venv
+# macOS/Linux:
 source venv/bin/activate
-```
 
-### 3. Install Dependencies
-
-```bash
 pip install -e ".[dev]"
 ```
 
-This installs the project in editable mode along with all runtime and development dependencies:
-
-| Package | Purpose |
-|---|---|
-| `fastapi` | Web framework and REST API |
-| `uvicorn` | ASGI server |
-| `sqlalchemy` | ORM and database access |
-| `alembic` | Database migrations |
-| `pydantic` | Request/response validation |
-| `pyyaml` | YAML configuration parsing |
-| `pytest` / `pytest-asyncio` | Test runner (dev only) |
-
-### 4. Configure Environment Variables
+### Configure
 
 ```bash
 cp .env.example .env
-# Edit .env with your settings if needed
+# Set GEMINI_API_KEY if you want real LLM scoring
+# Set RATE_LIMIT_STRATEGY=adaptive to enable AIMD controller
 ```
 
-### 5. Initialise the Database
-
-The database (`booking.db`) is auto-created on first run via SQLAlchemy. To use Alembic migrations instead:
-
-```bash
-alembic upgrade head
-```
-
-### 6. Review Domain Configuration (Optional)
-
-Domain rules live in `config/domains/*.yaml`. Example for `seat_booking`:
-
-```yaml
-domain_name: seat_booking
-unit_type: seat
-hold_duration_secs: 900        # 15-minute hold window
-cancellation_rule: strict_no_refunds
-capacity_mode: strict
-overbooking_tolerance_percent: 0.0
-resource_id_regex: "^[A-Z]-[0-9]+$"
-max_capacity: 1
-```
-
----
-
-## Running the Server
+### Run
 
 ```bash
 uvicorn src.gateway.api:app --reload --host 0.0.0.0 --port 8000
 ```
 
-Once running, visit:
-
 | URL | Description |
 |---|---|
-| `http://localhost:8000/` | Redirects to Admin Dashboard |
-| `http://localhost:8000/docs` | Interactive Swagger UI |
-| `http://localhost:8000/redoc` | ReDoc API documentation |
-| `http://localhost:8000/apps/admin-dashboard/` | Admin monitoring UI |
+| `http://localhost:8000/` | Admin Dashboard |
+| `http://localhost:8000/docs` | Swagger UI |
 | `http://localhost:8000/apps/seat-booking-vendor/` | Seat booking vendor UI |
 | `http://localhost:8000/apps/capacity-booking-vendor/` | Capacity booking vendor UI |
+
+### Docker
+
+```bash
+docker-compose up --build
+```
 
 ---
 
 ## API Reference
 
-### Core Booking Endpoints
+### `POST /bookings`
 
-#### `POST /bookings` — Create a Booking
-
-Reserves a resource. If rate-limited, the request is automatically queued and returns `202 Accepted`.
-
-**Headers:**
-```
-X-User-Id: <user-id>    # Optional, defaults to 'anonymous'
-```
-
-**Request Body:**
 ```json
 {
   "domain": "seat_booking",
@@ -252,157 +189,114 @@ X-User-Id: <user-id>    # Optional, defaults to 'anonymous'
 }
 ```
 
-**Responses:**
+Header: `X-User-Id: <user-id>` (optional, defaults to `anonymous`)
 
 | Status | Meaning |
 |---|---|
-| `200 OK` | Booking created and held |
-| `202 Accepted` | Rate-limited — request queued |
-| `400 Bad Request` | Unknown domain or capacity error |
-| `403 Forbidden` | Blocked by fraud pre-filter |
+| `200` | Booking held — returns `booking_id`, `status: pending`, `hold_expires_at` |
+| `202` | Rate-limited — queued, returns `message_id` to poll |
+| `400` | Unknown domain or capacity full |
+| `403` | Blocked by fraud pre-filter |
 
-**Success Response:**
-```json
-{
-  "booking_id": "550e8400-e29b-41d4-a716-446655440000",
-  "status": "pending",
-  "hold_expires_at": "2026-07-27T14:00:00Z"
-}
-```
+### `POST /bookings/{id}/commit`
+Confirms a pending booking before hold expires. Returns `status: confirmed`.
 
----
+### `POST /bookings/{id}/cancel`
+Cancels a booking. Domains with `cancellation_rule: strict_no_refunds` reject confirmed cancellations.
 
-#### `POST /bookings/{booking_id}/commit` — Confirm a Booking
+### `GET /queue/{message_id}`
+Poll status of a queued request. Returns `{ status, booking_id }`.
 
-Confirms a pending booking before its hold expires.
+### Admin Endpoints
 
-```bash
-POST /bookings/550e8400-e29b-41d4-a716-446655440000/commit
-```
-
-**Response:**
-```json
-{
-  "booking_id": "550e8400-e29b-41d4-a716-446655440000",
-  "status": "confirmed",
-  "hold_expires_at": "2026-07-27T14:00:00Z"
-}
-```
-
----
-
-#### `POST /bookings/{booking_id}/cancel` — Cancel a Booking
-
-Cancels a pending or confirmed booking.
-
-```bash
-POST /bookings/550e8400-e29b-41d4-a716-446655440000/cancel
-```
-
----
-
-#### `GET /queue/{message_id}` — Check Queue Status
-
-Polls the status of a queued booking request (returned as `message_id` in a `202` response).
-
-```bash
-GET /queue/msg_abc123
-```
-
-**Response:**
-```json
-{
-  "message_id": "msg_abc123",
-  "status": "confirmed",
-  "booking_id": "550e8400-e29b-41d4-a716-446655440000"
-}
-```
-
----
-
-### Admin / Monitoring Endpoints
-
-| Endpoint | Description |
+| Endpoint | Returns |
 |---|---|
-| `GET /admin/stats` | Aggregated booking counts per domain |
+| `GET /admin/stats` | Booking counts per domain (pending/confirmed/cancelled/expired) |
 | `GET /admin/bookings` | Last 200 bookings |
 | `GET /admin/rate-limits` | Current rate limit state per scope |
-| `GET /admin/fraud-scores` | Last 100 fraud score records |
-| `GET /admin/anomaly-alerts` | Last 100 anomaly alert records |
-| `GET /admin/queue-status` | Per-domain queue depths |
+| `GET /admin/fraud-scores` | Last 100 fraud score records with LLM reasoning |
+| `GET /admin/anomaly-alerts` | Last 100 anomaly alerts |
+| `GET /admin/queue-status` | Queue depth per domain |
 
 ---
 
 ## Configuration
 
-### Rate Limits (`config/rate_limit_defaults.yaml`)
+### Domain Config (`config/domains/*.yaml`)
 
 ```yaml
-window_secs: 60     # Rolling window in seconds
-limits:
-  global: 1000      # Total requests across all users/IPs
-  per_domain: 200   # Per booking domain
-  per_ip: 50        # Per client IP
-  per_user: 5       # Per X-User-Id header value
+domain_name: seat_booking
+unit_type: seat
+hold_duration_secs: 900          # 15-minute hold
+cancellation_rule: strict_no_refunds
+capacity_mode: strict            # or overbooking_allowed
+overbooking_tolerance_percent: 0.0
+resource_id_regex: "^[A-Z]-[0-9]+$"
+max_capacity: 1
 ```
 
-When any limit is exceeded, requests are automatically placed in the overflow queue rather than rejected outright.
+Add a new domain by dropping a new YAML file here — no code changes needed.
 
 ### Fraud Rules (`config/fraud_rules.yaml`)
 
-Defines rules to `block` or `flag` incoming booking requests based on request metadata and `extra_data` fields. Flagged bookings proceed but are queued for async LLM-based deep scoring.
+```yaml
+pre_filter:
+  blacklisted_users: ["scammer_99", "bot_user"]
+  impossible_travel_threshold: 0.1  # mins/km
+
+llm_scorer:
+  cancel_threshold: 0.8
+```
+
+### Rate Limits (`config/rate_limit_defaults.yaml`)
+
+```yaml
+window_secs: 60
+limits:
+  global: 1000
+  per_domain: 200
+  per_ip: 50
+  per_user: 5
+```
 
 ### Anomaly Rules (`config/anomaly_rules.yaml`)
 
-Defines thresholds for the background anomaly detector (e.g. spike in error rates, unusual booking volume patterns).
-
----
-
-## Frontend Apps
-
-The platform serves three static frontend apps directly via FastAPI:
-
-### Admin Dashboard (`apps/admin-dashboard/`)
-Real-time monitoring dashboard showing:
-- Booking stats per domain (pending / confirmed / cancelled / expired)
-- Active rate limit state per scope
-- Fraud score history with LLM reasoning
-- Anomaly alert feed with severity levels
-- Queue depth per domain
-
-### Seat Booking Vendor (`apps/seat-booking-vendor/`)
-A vendor-facing UI for making bookings against the `seat_booking` domain.
-
-### Capacity Booking Vendor (`apps/capacity-booking-vendor/`)
-A vendor-facing UI for the `capacity_booking` domain.
+```yaml
+detector:
+  bucket_interval_seconds: 5
+  window_size: 30
+  warmup_buckets: 5
+thresholds:
+  min_volume: 10
+  min_user_concentration: 0.5
+  min_resource_concentration: 0.5
+  min_user_velocity: 5
+```
 
 ---
 
 ## Testing
 
-Run the full test suite:
-
-```bash
-pytest
-```
-
-Run with verbose output:
-
 ```bash
 pytest -v
 ```
 
-Standalone verification scripts are also provided for manual smoke testing:
+Smoke-test scripts for manual verification:
 
 ```bash
-python verify_api.py       # Basic API smoke tests
-python verify_queue.py     # Queue overflow and polling tests
-python verify_fraud.py     # Fraud scoring pre-filter tests
-python verify_anomaly.py   # Anomaly detection tests
+python verify_api.py       # Core booking lifecycle
+python verify_queue.py     # Overflow queue and polling
+python verify_fraud.py     # Pre-filter block/flag/pass
+python verify_anomaly.py   # Anomaly detection
 ```
 
 ---
 
-## License
+## Supported Domains
 
-This project is for demonstration and educational purposes.
+| Domain | Resource ID Format | Hold | Cancellation |
+|---|---|---|---|
+| `seat_booking` | `A-1` | 15 min | No refunds |
+| `slot_booking` | configurable | configurable | configurable |
+| `capacity_booking` | configurable | configurable | configurable |
+| `standing_event` | configurable | configurable | configurable |

@@ -1,78 +1,241 @@
+"""
+Queue client backed by RabbitMQ (aio-pika) + Redis (status tracking).
+
+Design decisions
+----------------
+* All real work is in async methods (prefixed _async_).
+* Workers (booking_worker, fraud_worker) are async — they call the
+  async methods directly via  await queue_client_instance.async_*().
+* The FastAPI route handlers are sync — they call the thin sync
+  wrappers (enqueue / ack / nack_and_requeue / set_status / get_status)
+  which schedule the coroutine on the running loop with
+  asyncio.run_coroutine_threadsafe and block until done.
+* get_status / get_depth are called from sync contexts and use the
+  synchronous redis client directly.
+
+Dead-letter exchange
+--------------------
+Every queue  <name>  gets a companion  <name>.dead  queue.
+Messages that are nack-ed without requeue land there automatically.
+"""
+
+import asyncio
+import json
+import os
 import uuid
-import threading
+from concurrent.futures import Future
 from typing import Any, Dict, Optional
 
+import aio_pika
+import aio_pika.abc
+import redis
+import redis.asyncio as aioredis
+
+RABBITMQ_URL    = os.getenv("RABBITMQ_URL", "amqp://guest:guest@localhost:5672/")
+REDIS_URL       = os.getenv("REDIS_URL",    "redis://localhost:6379/0")
+STATUS_TTL_SECS = 3600
+
+
 class QueueMessage:
-    def __init__(self, message_id: str, payload: Dict[str, Any]):
-        self.message_id = message_id
-        self.payload = payload
-        self.retry_count = 0
+    """Mirrors the old in-memory QueueMessage so workers need no changes."""
+
+    def __init__(self, message_id: str, payload: Dict[str, Any],
+                 retry_count: int = 0,
+                 _raw: Optional[aio_pika.abc.AbstractIncomingMessage] = None):
+        self.message_id  = message_id
+        self.payload     = payload
+        self.retry_count = retry_count
+        self._raw        = _raw
+
 
 class QueueClient:
-    """
-    Broker-agnostic wrapper. Currently backed by an in-memory mock for testing.
-    In a real environment, this would wrap a Redis/Celery/RabbitMQ client.
-    """
+
     def __init__(self):
-        self._queues: Dict[str, list[QueueMessage]] = {}
-        self._in_flight: Dict[str, QueueMessage] = {}
-        self._status: Dict[str, Dict[str, Any]] = {}
-        self._lock = threading.Lock()
+        self._connection: Optional[aio_pika.abc.AbstractRobustConnection] = None
+        self._in_flight:  Dict[str, QueueMessage]                         = {}
+
+        # Sync Redis — for get_status / get_depth called from sync code
+        self._redis_sync  = redis.from_url(REDIS_URL, decode_responses=True)
+        # Async Redis — for status writes inside async methods
+        self._redis_async: Optional[aioredis.Redis] = None
+
+    # ------------------------------------------------------------------ #
+    #  Internal helpers                                                    #
+    # ------------------------------------------------------------------ #
+
+    async def _get_channel(self) -> aio_pika.abc.AbstractChannel:
+        if self._connection is None or self._connection.is_closed:
+            self._connection = await aio_pika.connect_robust(RABBITMQ_URL)
+        ch = await self._connection.channel()
+        await ch.set_qos(prefetch_count=1)
+        return ch
+
+    async def _aredis(self) -> aioredis.Redis:
+        if self._redis_async is None:
+            self._redis_async = aioredis.from_url(REDIS_URL, decode_responses=True)
+        return self._redis_async
+
+    async def _declare(self, ch: aio_pika.abc.AbstractChannel,
+                       name: str) -> aio_pika.abc.AbstractQueue:
+        """Declare durable queue with dead-letter exchange."""
+        dlx = await ch.declare_exchange(
+            f"{name}.dlx", aio_pika.ExchangeType.DIRECT, durable=True
+        )
+        dl_q = await ch.declare_queue(f"{name}.dead", durable=True)
+        await dl_q.bind(dlx, routing_key=name)
+
+        return await ch.declare_queue(
+            name, durable=True,
+            arguments={"x-dead-letter-exchange":    f"{name}.dlx",
+                       "x-dead-letter-routing-key": name},
+        )
+
+    def _run(self, coro) -> Any:
+        """
+        Schedule a coroutine on the running event loop from sync code.
+        Works whether called from a FastAPI sync route or a thread.
+        """
+        loop = asyncio.get_event_loop()
+        if loop.is_running():
+            future: Future = asyncio.run_coroutine_threadsafe(coro, loop)
+            return future.result()
+        return loop.run_until_complete(coro)
+
+    # ------------------------------------------------------------------ #
+    #  Async-native API (used directly by async workers)                  #
+    # ------------------------------------------------------------------ #
+
+    async def async_enqueue(self, queue_name: str,
+                             payload: Dict[str, Any]) -> str:
+        message_id = str(uuid.uuid4())
+        ch  = await self._get_channel()
+        await self._declare(ch, queue_name)
+
+        body = json.dumps({**payload,
+                           "_message_id":  message_id,
+                           "_retry_count": 0}).encode()
+
+        await ch.default_exchange.publish(
+            aio_pika.Message(
+                body=body,
+                delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
+                message_id=message_id,
+            ),
+            routing_key=queue_name,
+        )
+
+        r = await self._aredis()
+        await r.hset(f"mq:status:{message_id}",
+                     mapping={"status": "queued", "booking_id": ""})
+        await r.expire(f"mq:status:{message_id}", STATUS_TTL_SECS)
+
+        # Track known queue names for get_total_depth
+        await r.sadd("mq:known_queues", queue_name)
+        return message_id
+
+    async def async_dequeue(self, queue_name: str) -> Optional[QueueMessage]:
+        ch    = await self._get_channel()
+        queue = await self._declare(ch, queue_name)
+
+        raw = await queue.get(no_ack=False, fail=False)
+        if raw is None:
+            return None
+
+        data        = json.loads(raw.body.decode())
+        message_id  = data.pop("_message_id",  str(uuid.uuid4()))
+        retry_count = data.pop("_retry_count", 0)
+
+        msg = QueueMessage(message_id, data, retry_count, _raw=raw)
+        self._in_flight[message_id] = msg
+
+        r = await self._aredis()
+        await r.hset(f"mq:status:{message_id}", "status", "processing")
+        return msg
+
+    async def async_ack(self, message_id: str) -> bool:
+        msg = self._in_flight.pop(message_id, None)
+        if msg and msg._raw:
+            await msg._raw.ack()
+            return True
+        return False
+
+    async def async_nack_and_requeue(self, queue_name: str, message_id: str):
+        msg = self._in_flight.pop(message_id, None)
+        if not msg:
+            return
+        msg.retry_count += 1
+        if msg._raw:
+            await msg._raw.nack(requeue=False)   # DLX handles routing
+        # Re-publish with updated retry count so workers can check it
+        await self.async_enqueue(
+            queue_name,
+            {**msg.payload, "_retry_count": msg.retry_count}
+        )
+
+    async def async_set_status(self, message_id: str, status: str,
+                                booking_id: Optional[str] = None):
+        r = await self._aredis()
+        mapping: Dict[str, str] = {"status": status}
+        if booking_id:
+            mapping["booking_id"] = booking_id
+        await r.hset(f"mq:status:{message_id}", mapping=mapping)
+        await r.expire(f"mq:status:{message_id}", STATUS_TTL_SECS)
+
+    # ------------------------------------------------------------------ #
+    #  Sync wrappers — same names as the old in-memory client             #
+    #  Called from sync FastAPI route handlers                            #
+    # ------------------------------------------------------------------ #
 
     def enqueue(self, queue_name: str, payload: Dict[str, Any]) -> str:
-        with self._lock:
-            if queue_name not in self._queues:
-                self._queues[queue_name] = []
-            
-            message_id = str(uuid.uuid4())
-            msg = QueueMessage(message_id, payload)
-            self._queues[queue_name].append(msg)
-            self._status[message_id] = {"status": "queued", "booking_id": None}
-            return message_id
+        return self._run(self.async_enqueue(queue_name, payload))
 
     def dequeue(self, queue_name: str) -> Optional[QueueMessage]:
-        with self._lock:
-            if queue_name not in self._queues or not self._queues[queue_name]:
-                return None
-                
-            msg = self._queues[queue_name].pop(0)
-            self._in_flight[msg.message_id] = msg
-            self._status[msg.message_id]["status"] = "processing"
-            return msg
+        return self._run(self.async_dequeue(queue_name))
 
     def ack(self, message_id: str) -> bool:
-        with self._lock:
-            if message_id in self._in_flight:
-                del self._in_flight[message_id]
-                return True
-            return False
+        return self._run(self.async_ack(message_id))
 
     def nack_and_requeue(self, queue_name: str, message_id: str):
-        with self._lock:
-            if message_id in self._in_flight:
-                msg = self._in_flight.pop(message_id)
-                msg.retry_count += 1
-                self._queues[queue_name].insert(0, msg)
-                self._status[message_id]["status"] = "queued"
+        self._run(self.async_nack_and_requeue(queue_name, message_id))
 
-    def set_status(self, message_id: str, status: str, booking_id: Optional[str] = None):
-        with self._lock:
-            if message_id in self._status:
-                self._status[message_id]["status"] = status
-                if booking_id:
-                    self._status[message_id]["booking_id"] = booking_id
+    def set_status(self, message_id: str, status: str,
+                   booking_id: Optional[str] = None):
+        self._run(self.async_set_status(message_id, status, booking_id))
 
     def get_status(self, message_id: str) -> Optional[Dict[str, Any]]:
-        with self._lock:
-            return self._status.get(message_id)
+        """Sync read from Redis — called from GET /queue/{message_id}."""
+        data = self._redis_sync.hgetall(f"mq:status:{message_id}")
+        return data if data else None
 
     def get_depth(self, queue_name: str) -> int:
-        with self._lock:
-            return len(self._queues.get(queue_name, []))
+        """Approximate depth via passive declare. Returns 0 on error."""
+        try:
+            return self._run(self._async_get_depth(queue_name))
+        except Exception:
+            return 0
+
+    async def _async_get_depth(self, queue_name: str) -> int:
+        ch = await self._get_channel()
+        try:
+            q = await ch.declare_queue(queue_name, durable=True, passive=True)
+            return q.declaration_result.message_count
+        except Exception:
+            return 0
 
     def get_total_depth(self) -> int:
-        with self._lock:
-            return sum(len(q) for q in self._queues.values())
+        try:
+            return self._run(self._async_get_total_depth())
+        except Exception:
+            return 0
+
+    async def _async_get_total_depth(self) -> int:
+        r     = await self._aredis()
+        names = await r.smembers("mq:known_queues")
+        total = 0
+        for name in names:
+            total += await self._async_get_depth(name)
+        return total
+
 
 # Global singleton
 queue_client_instance = QueueClient()

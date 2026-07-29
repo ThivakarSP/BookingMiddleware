@@ -56,7 +56,7 @@ def upgrade() -> None:
     op.create_index(op.f('ix_rate_limit_states_scope_key'), 'rate_limit_states', ['scope_key'], unique=False)
     op.create_table('fraud_scores',
     sa.Column('id', sa.Uuid(), nullable=False),
-    sa.Column('booking_id', sa.Uuid(), nullable=False),
+    sa.Column('booking_id', sa.Uuid(), nullable=True),
     sa.Column('pre_filter_result', sa.String(length=50), nullable=False),
     sa.Column('llm_score', sa.Float(), nullable=True),
     sa.Column('llm_reasoning', sa.String(), nullable=True),

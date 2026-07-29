@@ -6,362 +6,434 @@
 <title>Seat Booking — Booking Middleware Platform</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #0f172a; color: #e2e8f0; padding: 24px; }
-  h1 { font-size: 1.5rem; font-weight: 600; margin-bottom: 4px; }
-  .subtitle { color: #94a3b8; font-size: 0.85rem; margin-bottom: 24px; }
-  h2 { font-size: 1.1rem; font-weight: 500; margin-bottom: 12px; color: #38bdf8; }
-  .layout { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; margin-bottom: 24px; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; padding: 24px; }
+  h1 { font-size: 1.4rem; font-weight: 700; margin-bottom: 2px; }
+  .subtitle { color: #64748b; font-size: 0.8rem; margin-bottom: 20px; }
+  .nav { display: flex; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; }
+  .nav a { color: #94a3b8; text-decoration: none; font-size: 0.82rem; padding: 4px 12px; border-radius: 6px; border: 1px solid #334155; }
+  .nav a:hover { color: #e2e8f0; border-color: #38bdf8; }
+  .nav a.active { color: #38bdf8; border-color: #38bdf8; }
+  .layout { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; }
   @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
-  .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; }
-  table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
-  th, td { text-align: left; padding: 8px; border-bottom: 1px solid #334155; }
-  th { color: #94a3b8; font-weight: 500; text-transform: uppercase; font-size: 0.7rem; letter-spacing: 0.05em; }
-  tr:hover td { background: #1a2538; }
-  .btn { background: #3b82f6; color: #fff; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 0.85rem; }
-  .btn:hover { background: #2563eb; }
-  .btn:disabled { background: #475569; cursor: not-allowed; }
-  .btn-sm { padding: 4px 10px; font-size: 0.75rem; }
-  .btn-green { background: #059669; }
-  .btn-green:hover { background: #047857; }
-  .btn-red { background: #dc2626; }
-  .btn-red:hover { background: #b91c1c; }
-  .btn-yellow { background: #d97706; }
-  .btn-yellow:hover { background: #b45309; }
-  input, select { background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 6px; padding: 8px 12px; font-size: 0.85rem; width: 100%; }
-  label { display: block; margin-bottom: 4px; font-size: 0.75rem; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; }
-  .form-group { margin-bottom: 12px; }
-  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.7rem; font-weight: 600; }
-  .badge-green { background: #065f4620; color: #34d399; border: 1px solid #065f46; }
-  .badge-yellow { background: #854d0e20; color: #fbbf24; border: 1px solid #854d0e; }
-  .badge-red { background: #7f1d1d20; color: #f87171; border: 1px solid #7f1d1d; }
-  .badge-purple { background: #3b076420; color: #a78bfa; border: 1px solid #3b0764; }
-  .badge-blue { background: #1e3a5f20; color: #60a5fa; border: 1px solid #1e3a5f; }
-  .nav-links { display: flex; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
-  .nav-links a { color: #94a3b8; text-decoration: none; font-size: 0.85rem; padding: 4px 12px; border-radius: 6px; border: 1px solid #334155; }
-  .nav-links a:hover { color: #e2e8f0; border-color: #38bdf8; }
-  .nav-links a.active { color: #38bdf8; border-color: #38bdf8; }
-  .toast { position: fixed; top: 20px; right: 20px; padding: 12px 20px; border-radius: 8px; font-size: 0.85rem; z-index: 1000; animation: slideIn 0.3s ease; }
+  .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+  .card h2 { font-size: 0.95rem; font-weight: 600; color: #38bdf8; margin-bottom: 12px; }
+  label { display: block; font-size: 0.72rem; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px; }
+  input, select { background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 6px; padding: 7px 10px; font-size: 0.85rem; width: 100%; margin-bottom: 10px; }
+  input:focus, select:focus { outline: none; border-color: #38bdf8; }
+  .btn { border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 0.82rem; font-weight: 600; }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .btn-blue { background: #3b82f6; color: #fff; }
+  .btn-blue:hover:not(:disabled) { background: #2563eb; }
+  .btn-green { background: #059669; color: #fff; }
+  .btn-green:hover:not(:disabled) { background: #047857; }
+  .btn-red { background: #dc2626; color: #fff; }
+  .btn-red:hover:not(:disabled) { background: #b91c1c; }
+  .btn-sm { padding: 3px 9px; font-size: 0.72rem; }
+  .badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 0.68rem; font-weight: 600; }
+  .g { background:#065f4620; color:#34d399; border:1px solid #065f46; }
+  .y { background:#854d0e20; color:#fbbf24; border:1px solid #854d0e; }
+  .r { background:#7f1d1d20; color:#f87171; border:1px solid #7f1d1d; }
+  .p { background:#3b076420; color:#a78bfa; border:1px solid #3b0764; }
+  .b { background:#1e3a5f20; color:#60a5fa; border:1px solid #1e3a5f; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+  th { color: #64748b; font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.05em; padding: 4px 6px; border-bottom: 1px solid #334155; text-align: left; }
+  td { padding: 6px 6px; border-bottom: 1px solid #1e293b; }
+  tr:last-child td { border-bottom: none; }
+  .toast { position: fixed; top: 20px; right: 20px; padding: 10px 18px; border-radius: 8px; font-size: 0.82rem; z-index: 1000; animation: slideIn 0.3s ease; max-width: 320px; }
   .toast-success { background: #065f46; color: #34d399; border: 1px solid #34d399; }
-  .toast-error { background: #7f1d1d; color: #f87171; border: 1px solid #f87171; }
-  .toast-info { background: #1e3a5f; color: #60a5fa; border: 1px solid #60a5fa; }
-  @keyframes slideIn { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
-  .loading { color: #64748b; text-align: center; padding: 40px; }
-
-  /* Seat Map */
-  .seat-map { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .toast-error   { background: #7f1d1d; color: #f87171; border: 1px solid #f87171; }
+  .toast-info    { background: #1e3a5f; color: #60a5fa; border: 1px solid #60a5fa; }
+  @keyframes slideIn { from { transform: translateX(110%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+  /* Seat map */
+  .seat-map-wrap { display: flex; flex-direction: column; align-items: center; }
+  .stage { background: #1e293b; border: 1px solid #334155; border-radius: 6px; padding: 6px 48px; margin-bottom: 14px; color: #64748b; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.1em; }
+  .seat-map { display: flex; flex-direction: column; gap: 5px; }
   .seat-row { display: flex; align-items: center; gap: 4px; }
-  .seat-row-label { width: 30px; text-align: right; padding-right: 8px; color: #64748b; font-size: 0.8rem; font-weight: 600; }
-  .seat { width: 36px; height: 36px; border-radius: 6px; border: 2px solid transparent; display: flex; align-items: center; justify-content: center; font-size: 0.65rem; cursor: pointer; transition: all 0.15s; font-weight: 600; }
-  .seat:hover { transform: scale(1.1); }
-  .seat-available { background: #0f766e; border-color: #14b8a6; color: #ccfbf1; }
-  .seat-available:hover { background: #115e59; }
-  .seat-pending { background: #92400e; border-color: #f59e0b; color: #fef3c7; cursor: not-allowed; }
-  .seat-confirmed { background: #7f1d1d; border-color: #ef4444; color: #fecaca; cursor: not-allowed; }
-  .seat-cancelled { background: #1e293b; border-color: #64748b; color: #64748b; cursor: not-allowed; }
-  .seat-selected { background: #1e40af; border-color: #3b82f6; color: #dbeafe; transform: scale(1.1); box-shadow: 0 0 12px rgba(59,130,246,0.5); }
-  .seat-legend { display: flex; gap: 16px; justify-content: center; margin-top: 12px; flex-wrap: wrap; }
-  .legend-item { display: flex; align-items: center; gap: 6px; font-size: 0.75rem; color: #94a3b8; }
-  .legend-swatch { width: 16px; height: 16px; border-radius: 4px; }
-  .stage-indicator { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 8px 40px; margin-bottom: 16px; text-align: center; color: #94a3b8; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.1em; display: inline-block; }
-  .seat-map-container { display: flex; flex-direction: column; align-items: center; }
+  .row-label { width: 22px; text-align: right; color: #475569; font-size: 0.72rem; font-weight: 600; padding-right: 6px; }
+  .seat { width: 34px; height: 34px; border-radius: 5px; border: 2px solid transparent; display: flex; align-items: center; justify-content: center; font-size: 0.62rem; font-weight: 700; cursor: pointer; transition: transform 0.1s; user-select: none; }
+  .seat:hover { transform: scale(1.12); }
+  .s-avail     { background: #0f766e; border-color: #14b8a6; color: #ccfbf1; }
+  .s-selected  { background: #1d4ed8; border-color: #60a5fa; color: #dbeafe; transform: scale(1.1); box-shadow: 0 0 10px rgba(96,165,250,0.5); }
+  .s-pending   { background: #78350f; border-color: #f59e0b; color: #fef3c7; cursor: not-allowed; }
+  .s-confirmed { background: #7f1d1d; border-color: #ef4444; color: #fecaca; cursor: not-allowed; }
+  .s-cancelled { background: #1e293b; border-color: #334155; color: #475569; cursor: not-allowed; }
+  .legend { display: flex; gap: 14px; margin-top: 12px; flex-wrap: wrap; justify-content: center; }
+  .legend-item { display: flex; align-items: center; gap: 5px; font-size: 0.72rem; color: #94a3b8; }
+  .legend-swatch { width: 14px; height: 14px; border-radius: 3px; }
+  .domain-info { background: #0f172a; border-radius: 6px; padding: 8px 10px; margin-bottom: 10px; font-size: 0.78rem; }
+  .domain-info .di-row { display: flex; justify-content: space-between; padding: 2px 0; }
+  .domain-info .di-label { color: #64748b; }
+  .domain-info .di-val { font-weight: 600; }
+  .countdown { font-size: 0.72rem; color: #fbbf24; font-weight: 600; }
+  .countdown.expired { color: #f87171; }
+  .empty { color: #475569; text-align: center; padding: 20px; font-size: 0.82rem; }
+  .result-msg { margin-top: 8px; font-size: 0.8rem; padding: 6px 10px; border-radius: 6px; }
+  .result-ok  { background: #065f4620; color: #34d399; border: 1px solid #065f46; }
+  .result-err { background: #7f1d1d20; color: #f87171; border: 1px solid #7f1d1d; }
 </style>
 </head>
 <body>
-<h1>&#x1F4BA; Seat Booking Vendor</h1>
-<div class="subtitle">Interactive seat selection &amp; booking using the generic Booking Middleware Platform</div>
-<div class="nav-links">
-  <a href="/apps/admin-dashboard/">&#x1F4CA; Dashboard</a>
-  <a href="/apps/seat-booking-vendor/" class="active">&#x1F4BA; Seat Booking</a>
-  <a href="/apps/capacity-booking-vendor/">&#x1F39F;&#xFE0F; Capacity Booking</a>
+
+<h1>💺 Seat Booking Vendor</h1>
+<div class="subtitle">Interactive seat map — reserve, commit, and cancel seats</div>
+
+<div class="nav">
+  <a href="/apps/admin-dashboard/">📊 Dashboard</a>
+  <a href="/apps/seat-booking-vendor/" class="active">💺 Seat Booking</a>
+  <a href="/apps/capacity-booking-vendor/">🎟️ Capacity Booking</a>
 </div>
 
 <div class="layout">
-  <div class="card">
-    <h2>&#x1F3AA; Seat Map</h2>
-    <div class="seat-map-container">
-      <div class="stage-indicator">&#x1F3AD; STAGE</div>
-      <div id="seatMap" class="seat-map"></div>
-      <div class="seat-legend">
-        <div class="legend-item"><div class="legend-swatch seat-available"></div> Available</div>
-        <div class="legend-item"><div class="legend-swatch seat-selected"></div> Selected</div>
-        <div class="legend-item"><div class="legend-swatch seat-pending"></div> Held</div>
-        <div class="legend-item"><div class="legend-swatch seat-confirmed"></div> Booked</div>
-        <div class="legend-item"><div class="legend-swatch seat-cancelled"></div> Cancelled</div>
+  <!-- Left: seat map -->
+  <div>
+    <div class="card">
+      <h2>🎪 Seat Map</h2>
+      <div class="seat-map-wrap">
+        <div class="stage">🎭 STAGE</div>
+        <div id="seatMap" class="seat-map"></div>
+        <div class="legend">
+          <div class="legend-item"><div class="legend-swatch s-avail"></div> Available</div>
+          <div class="legend-item"><div class="legend-swatch s-selected"></div> Selected</div>
+          <div class="legend-item"><div class="legend-swatch s-pending"></div> Held</div>
+          <div class="legend-item"><div class="legend-swatch s-confirmed"></div> Confirmed</div>
+          <div class="legend-item"><div class="legend-swatch s-cancelled"></div> Cancelled</div>
+        </div>
       </div>
     </div>
   </div>
+
+  <!-- Right: form + bookings -->
   <div>
-    <div class="card" style="margin-bottom:16px;">
-      <h2>&#x1F6D2; Book Selected Seat</h2>
-      <div class="form-group">
-        <label for="userField">User ID (X-User-Id header)</label>
-        <input type="text" id="userField" value="seat_user_1" placeholder="e.g. seat_user_1">
-      </div>
-      <div class="form-group">
-        <label for="domainField">Domain</label>
-        <select id="domainField" onchange="domainChanged()">
-          <option value="seat_booking">seat_booking (Strict, 1 per seat)</option>
-          <option value="slot_booking">slot_booking (Time Slot)</option>
-        </select>
-      </div>
-      <div id="selectedInfo" style="background:#0f172a;padding:10px;border-radius:6px;margin-bottom:12px;">
-        <div style="color:#64748b;font-size:0.75rem;">No seat selected</div>
-      </div>
-      <button class="btn btn-green" onclick="reserveSelected()" id="bookBtn" disabled>&#x1F514; Reserve Selected Seat</button>
-      <div id="bookResult" style="margin-top:12px;"></div>
-    </div>
     <div class="card">
-      <h2>&#x1F4CB; My Bookings</h2>
-      <div id="myBookingsList">
-        <div class="loading">No bookings yet. Click a seat to start.</div>
+      <h2>🛒 Book a Seat</h2>
+
+      <label>User ID</label>
+      <input type="text" id="userId" value="seat_user_1">
+
+      <label>Domain</label>
+      <select id="domainSelect" onchange="onDomainChange()">
+        <option value="seat_booking">seat_booking — strict, 1 per seat, no refunds</option>
+        <option value="slot_booking">slot_booking — time slot, cancellable</option>
+      </select>
+
+      <!-- slot_booking needs a datetime resource_id -->
+      <div id="slotField" style="display:none;">
+        <label>Time Slot (resource ID)</label>
+        <input type="datetime-local" id="slotInput">
+        <div style="font-size:0.72rem;color:#64748b;margin-top:-6px;margin-bottom:8px;">Format: YYYY-MM-DDTHH:MM</div>
       </div>
+
+      <div class="domain-info" id="domainInfo"></div>
+
+      <div id="selectedInfo" style="background:#0f172a;padding:8px 10px;border-radius:6px;margin-bottom:10px;font-size:0.8rem;color:#64748b;">
+        No seat selected — click a seat on the map
+      </div>
+
+      <button class="btn btn-green" id="reserveBtn" onclick="reserveSelected()" disabled>🔔 Reserve Selected Seat</button>
+      <div id="bookResult"></div>
+    </div>
+
+    <div class="card">
+      <h2>📋 My Bookings</h2>
+      <div id="myBookingsList"><div class="empty">No bookings yet</div></div>
     </div>
   </div>
 </div>
 
-<div id="toast"></div>
+<div id="toastEl"></div>
 
 <script>
-// Seat map configuration
-var ROWS = 8;
-var SEATS_PER_ROW = 12;
-var selectedSeat = null;
-var seatStates = {}; // key: "Row-X" -> { status, user, bookingId }
-var myBookings = [];
+// ── Domain rules (mirrors config/domains/*.yaml) ──────────────────────────
+const DOMAIN_RULES = {
+  seat_booking: {
+    hold_secs: 900,
+    cancel_rule: 'strict_no_refunds',
+    capacity_mode: 'strict',
+    max_capacity: 1,
+    resource_regex: /^[A-Z]-[0-9]+$/,
+    label: 'Strict · 15 min hold · No refunds after confirm'
+  },
+  slot_booking: {
+    hold_secs: 600,
+    cancel_rule: 'allowed_24h_prior',
+    capacity_mode: 'strict',
+    max_capacity: 1,
+    resource_regex: /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}$/,
+    label: 'Time slot · 10 min hold · Cancellable 24h prior'
+  }
+};
 
-function getSeatId(row, seat) {
-  var rowLetter = String.fromCharCode(65 + row);
-  return rowLetter + '-' + (seat + 1);
-}
+const ROWS = 8, COLS = 12;
+let selectedSeat = null;
+let seatStates   = {};   // seatId -> { status, bookingId }
+let myBookings   = [];
+let countdownInterval = null;
 
+// ── Helpers ───────────────────────────────────────────────────────────────
 function toast(msg, type) {
-  var t = document.getElementById('toast');
-  t.innerHTML = '<div class="toast toast-' + type + '">' + msg + '</div>';
-  setTimeout(function() { t.innerHTML = ''; }, 4000);
+  const el = document.getElementById('toastEl');
+  el.innerHTML = '<div class="toast toast-' + type + '">' + msg + '</div>';
+  setTimeout(() => el.innerHTML = '', 4000);
 }
 
+function seatId(r, c) {
+  return String.fromCharCode(65 + r) + '-' + (c + 1);
+}
+
+function currentDomain() {
+  return document.getElementById('domainSelect').value;
+}
+
+function canCancel(booking) {
+  const rule = DOMAIN_RULES[booking.domain]?.cancel_rule;
+  if (booking.status === 'pending') return true;   // always cancel pending
+  if (booking.status !== 'confirmed') return false;
+  if (rule === 'strict_no_refunds') return false;
+  if (rule === 'allowed_24h_prior') return true;   // simplified — server enforces timing
+  return true;
+}
+
+// ── Domain info panel ─────────────────────────────────────────────────────
+function renderDomainInfo() {
+  const d = currentDomain();
+  const r = DOMAIN_RULES[d];
+  const cancelLabel = r.cancel_rule === 'strict_no_refunds'
+    ? '<span style="color:#f87171;">No refunds after confirm</span>'
+    : '<span style="color:#34d399;">Cancellable</span>';
+  document.getElementById('domainInfo').innerHTML =
+    '<div class="di-row"><span class="di-label">Hold duration</span><span class="di-val">' + (r.hold_secs/60) + ' min</span></div>' +
+    '<div class="di-row"><span class="di-label">Cancellation</span><span class="di-val">' + cancelLabel + '</span></div>' +
+    '<div class="di-row"><span class="di-label">Capacity mode</span><span class="di-val">' + r.capacity_mode + '</span></div>';
+}
+
+function onDomainChange() {
+  selectedSeat = null;
+  renderDomainInfo();
+  renderSeatMap();
+  updateSelectedInfo();
+  document.getElementById('reserveBtn').disabled = true;
+  const isSlot = currentDomain() === 'slot_booking';
+  document.getElementById('slotField').style.display = isSlot ? 'block' : 'none';
+}
+
+// ── Seat map ──────────────────────────────────────────────────────────────
 function renderSeatMap() {
-  var container = document.getElementById('seatMap');
-  var html = '';
-  for (var r = 0; r < ROWS; r++) {
-    var rowLetter = String.fromCharCode(65 + r);
-    html += '<div class="seat-row">';
-    html += '<div class="seat-row-label">' + rowLetter + '</div>';
-    for (var s = 0; s < SEATS_PER_ROW; s++) {
-      var seatId = getSeatId(r, s);
-      var state = seatStates[seatId] || { status: 'available' };
-      var isSelected = selectedSeat && selectedSeat.row === r && selectedSeat.seat === s;
-      var cssClass = isSelected ? 'seat-selected' : (state.status === 'available' ? 'seat-available' : state.status === 'pending' ? 'seat-pending' : state.status === 'confirmed' ? 'seat-confirmed' : 'seat-cancelled');
-      var disabled = (state.status !== 'available' && !isSelected) ? ' style="cursor:not-allowed;"' : '';
-      html += '<div class="seat ' + cssClass + '" data-row="' + r + '" data-seat="' + s + '" data-id="' + seatId + '"' + disabled + ' onclick="selectSeat(' + r + ',' + s + ')">' + (s + 1) + '</div>';
+  let html = '';
+  for (let r = 0; r < ROWS; r++) {
+    html += '<div class="seat-row"><div class="row-label">' + String.fromCharCode(65+r) + '</div>';
+    for (let c = 0; c < COLS; c++) {
+      const id    = seatId(r, c);
+      const state = seatStates[id] || { status: 'available' };
+      const isSel = selectedSeat && selectedSeat.row === r && selectedSeat.col === c;
+      const cls   = isSel ? 's-selected'
+                  : state.status === 'pending'   ? 's-pending'
+                  : state.status === 'confirmed' ? 's-confirmed'
+                  : state.status === 'cancelled' ? 's-cancelled'
+                  : 's-avail';
+      const clickable = state.status === 'available' || isSel;
+      html += '<div class="seat ' + cls + '" onclick="' + (clickable ? 'selectSeat(' + r + ',' + c + ')' : '') + '">' + (c+1) + '</div>';
     }
     html += '</div>';
   }
-  container.innerHTML = html;
-  updateSelectedInfo();
+  document.getElementById('seatMap').innerHTML = html;
 }
 
-function selectSeat(row, seat) {
-  var seatId = getSeatId(row, seat);
-  var state = seatStates[seatId] || { status: 'available' };
+function selectSeat(r, c) {
+  const id    = seatId(r, c);
+  const state = seatStates[id] || { status: 'available' };
+  if (state.status !== 'available') { toast('Seat ' + id + ' is ' + state.status, 'error'); return; }
 
-  // If the seat is already held or booked by someone else, ignore
-  if (state.status === 'pending' || state.status === 'confirmed') {
-    toast('This seat is already ' + state.status, 'error');
-    return;
-  }
-
-  // If clicking the same seat, deselect
-  if (selectedSeat && selectedSeat.row === row && selectedSeat.seat === seat) {
+  if (selectedSeat && selectedSeat.row === r && selectedSeat.col === c) {
     selectedSeat = null;
   } else {
-    selectedSeat = { row: row, seat: seat, id: seatId };
+    selectedSeat = { row: r, col: c, id };
   }
   renderSeatMap();
   updateSelectedInfo();
-  document.getElementById('bookBtn').disabled = !selectedSeat;
+  document.getElementById('reserveBtn').disabled = !selectedSeat;
 }
 
 function updateSelectedInfo() {
-  var el = document.getElementById('selectedInfo');
+  const el = document.getElementById('selectedInfo');
   if (!selectedSeat) {
-    el.innerHTML = '<div style="color:#64748b;font-size:0.75rem;">No seat selected</div>';
-    return;
+    el.style.color = '#64748b';
+    el.textContent = 'No seat selected — click a seat on the map';
+  } else {
+    el.style.color = '#60a5fa';
+    el.textContent = 'Selected: ' + selectedSeat.id + ' — click again to deselect';
   }
-  el.innerHTML = '<div><strong>Selected:</strong> ' + selectedSeat.id + '</div><div style="color:#64748b;font-size:0.75rem;">Click again to deselect</div>';
 }
 
-function domainChanged() {
-  // Clear selection when domain changes
-  selectedSeat = null;
-  renderSeatMap();
-  updateSelectedInfo();
-  document.getElementById('bookBtn').disabled = true;
-}
+// ── Bookings list ─────────────────────────────────────────────────────────
+function renderMyBookings() {
+  const el = document.getElementById('myBookingsList');
+  if (myBookings.length === 0) { el.innerHTML = '<div class="empty">No bookings yet</div>'; return; }
 
-function updateMyBookings() {
-  var el = document.getElementById('myBookingsList');
-  if (myBookings.length === 0) {
-    el.innerHTML = '<div class="loading">No bookings yet. Click a seat to start.</div>';
-    return;
-  }
-  var html = '<table><thead><tr><th>Seat</th><th>Domain</th><th>Status</th><th>Actions</th></tr></thead><tbody>';
-  myBookings.forEach(function(b) {
-    var statusClass = b.status === 'confirmed' ? 'badge-green' : b.status === 'pending' ? 'badge-yellow' : b.status === 'cancelled' ? 'badge-red' : 'badge-purple';
-    html += '<tr>';
-    html += '<td>' + b.resource_id + '</td>';
-    html += '<td>' + b.domain + '</td>';
-    html += '<td><span class="badge ' + statusClass + '">' + b.status + '</span></td>';
-    html += '<td>';
+  let html = '<table><thead><tr><th>Seat</th><th>Domain</th><th>Status</th><th>Hold</th><th>Actions</th></tr></thead><tbody>';
+  myBookings.forEach(b => {
+    const sc = b.status === 'confirmed' ? 'g' : b.status === 'pending' ? 'y' : b.status === 'cancelled' ? 'r' : 'p';
+    const holdHtml = b.status === 'pending' && b.hold_expires_at
+      ? '<span class="countdown" id="cd-' + b.id + '">...</span>'
+      : '—';
+
+    let actions = '—';
     if (b.status === 'pending') {
-      html += '<button class="btn btn-sm btn-green" onclick="commitBooking(\'' + b.id + '\')">Commit</button> ';
-      html += '<button class="btn btn-sm btn-red" onclick="cancelBooking(\'' + b.id + '\')">Cancel</button>';
+      actions = '<button class="btn btn-green btn-sm" onclick="commitBooking(\'' + b.id + '\')">Commit</button> '
+              + '<button class="btn btn-red btn-sm" onclick="cancelBooking(\'' + b.id + '\')">Cancel</button>';
+    } else if (b.status === 'confirmed' && canCancel(b)) {
+      actions = '<button class="btn btn-red btn-sm" onclick="cancelBooking(\'' + b.id + '\')">Cancel</button>';
     } else if (b.status === 'confirmed') {
-      html += '<button class="btn btn-sm btn-red" onclick="cancelBooking(\'' + b.id + '\')">Cancel</button>';
-    } else {
-      html += '\u2014';
+      actions = '<span style="color:#475569;font-size:0.72rem;">No refunds</span>';
     }
-    html += '</td></tr>';
+
+    html += '<tr><td style="font-weight:600;">' + b.resource_id + '</td><td><span class="badge b">' + b.domain + '</span></td><td><span class="badge ' + sc + '">' + b.status + '</span></td><td>' + holdHtml + '</td><td>' + actions + '</td></tr>';
   });
   html += '</tbody></table>';
   el.innerHTML = html;
+  startCountdowns();
 }
 
-function updateSeatState(seatId, status, user, bookingId) {
-  seatStates[seatId] = { status: status, user: user, bookingId: bookingId };
-  renderSeatMap();
+function startCountdowns() {
+  if (countdownInterval) clearInterval(countdownInterval);
+  countdownInterval = setInterval(() => {
+    myBookings.forEach(b => {
+      if (b.status !== 'pending' || !b.hold_expires_at) return;
+      const el = document.getElementById('cd-' + b.id);
+      if (!el) return;
+      const secs = Math.floor((new Date(b.hold_expires_at) - Date.now()) / 1000);
+      if (secs <= 0) {
+        el.textContent = 'Expired';
+        el.classList.add('expired');
+        b.status = 'expired';
+        renderMyBookings();
+      } else {
+        const m = Math.floor(secs / 60), s = secs % 60;
+        el.textContent = m + ':' + String(s).padStart(2, '0');
+      }
+    });
+  }, 1000);
+}
+
+// ── API calls ─────────────────────────────────────────────────────────────
+function getResourceId() {
+  if (currentDomain() === 'slot_booking') {
+    const raw = document.getElementById('slotInput').value;
+    if (!raw) return null;
+    // Convert datetime-local value "2024-01-15T10:00" to required format
+    return raw.substring(0, 16);
+  }
+  return selectedSeat ? selectedSeat.id : null;
 }
 
 async function reserveSelected() {
-  if (!selectedSeat) return;
-  var btn = document.getElementById('bookBtn');
-  btn.disabled = true;
-  btn.textContent = 'Reserving...';
-  var resultEl = document.getElementById('bookResult');
-  resultEl.innerHTML = '';
+  const resourceId = getResourceId();
+  if (!resourceId) { toast('Select a seat or enter a time slot', 'error'); return; }
 
-  var user = document.getElementById('userField').value || 'anonymous';
-  var domain = document.getElementById('domainField').value;
-  var resource = selectedSeat.id;
+  const domain = currentDomain();
+  const rules  = DOMAIN_RULES[domain];
+  if (!rules.resource_regex.test(resourceId)) {
+    toast('Invalid resource ID format for ' + domain, 'error');
+    return;
+  }
+
+  const btn = document.getElementById('reserveBtn');
+  btn.disabled = true; btn.textContent = 'Reserving...';
+
+  const userId = document.getElementById('userId').value || 'anonymous';
 
   try {
-    var res = await fetch('/bookings', {
+    const res  = await fetch('/bookings', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-User-Id': user },
-      body: JSON.stringify({ domain: domain, resource_id: resource, extra_data: {} })
+      headers: { 'Content-Type': 'application/json', 'X-User-Id': userId },
+      body: JSON.stringify({ domain, resource_id: resourceId, extra_data: {} })
     });
-    var data = await res.json();
-    if (res.ok || res.status === 202) {
-      var bookingId = data.booking_id;
-      var status = data.status || 'pending';
+    const data = await res.json();
 
-      myBookings.unshift({ id: bookingId, resource_id: resource, domain: domain, status: status });
-      updateSeatState(resource, status, user, bookingId);
-      updateMyBookings();
+    if (res.ok) {
+      myBookings.unshift({ id: data.booking_id, resource_id: resourceId, domain, status: data.status, hold_expires_at: data.hold_expires_at });
+      seatStates[resourceId] = { status: 'pending', bookingId: data.booking_id };
       selectedSeat = null;
       renderSeatMap();
       updateSelectedInfo();
-      document.getElementById('bookBtn').disabled = true;
-
-      if (res.status === 202) {
-        resultEl.innerHTML = '<div style="color:#fbbf24;">&#x1F4E4; Queued. Message: ' + data.message_id + '</div>';
-        toast('Request queued (rate limit)', 'info');
-        pollQueue(data.message_id, bookingId, resource);
-      } else {
-        resultEl.innerHTML = '<div style="color:#34d399;">&#x2705; Reserved: ' + resource + ' (' + status + ')</div>';
-        toast('Seat ' + resource + ' reserved!', 'success');
-      }
+      renderMyBookings();
+      document.getElementById('bookResult').innerHTML = '<div class="result-msg result-ok">✅ Reserved ' + resourceId + ' — commit before hold expires</div>';
+      toast('Seat ' + resourceId + ' reserved!', 'success');
+    } else if (res.status === 202) {
+      toast('Queued (rate limited) — polling...', 'info');
+      pollQueue(data.message_id, resourceId, domain, userId);
     } else if (res.status === 403) {
-      resultEl.innerHTML = '<div style="color:#f87171;">&#x26D4; Blocked by fraud filter</div>';
+      document.getElementById('bookResult').innerHTML = '<div class="result-msg result-err">⛔ Blocked by fraud filter</div>';
       toast('Blocked by fraud filter', 'error');
     } else {
-      resultEl.innerHTML = '<div style="color:#f87171;">&#x274C; ' + (data.detail || 'Error') + '</div>';
+      document.getElementById('bookResult').innerHTML = '<div class="result-msg result-err">❌ ' + (data.detail || 'Error') + '</div>';
       toast('Error: ' + (data.detail || 'Unknown'), 'error');
-      // Reset seat state
-      updateSeatState(resource, 'available', null, null);
     }
   } catch (e) {
-    resultEl.innerHTML = '<div style="color:#f87171;">&#x274C; Network error</div>';
     toast('Network error: ' + e.message, 'error');
   }
 
-  btn.disabled = false;
-  btn.textContent = '\uD83D\uDD14 Reserve Selected Seat';
+  btn.disabled = false; btn.textContent = '🔔 Reserve Selected Seat';
 }
 
-async function pollQueue(msgId, bookingId, seatId) {
-  for (var i = 0; i < 30; i++) {
-    await new Promise(function(r) { setTimeout(r, 1000); });
+async function pollQueue(msgId, resourceId, domain, userId) {
+  for (let i = 0; i < 30; i++) {
+    await new Promise(r => setTimeout(r, 1000));
     try {
-      var res = await fetch('/queue/' + msgId);
-      var data = await res.json();
-      if (data.status === 'confirmed') {
-        var b = myBookings.find(function(x) { return x.id === bookingId; });
-        if (b) { b.status = 'confirmed'; }
-        updateSeatState(seatId, 'confirmed', null, bookingId);
-        updateMyBookings();
-        toast('Seat ' + seatId + ' confirmed!', 'success');
+      const res  = await fetch('/queue/' + msgId);
+      const data = await res.json();
+      if (data.status === 'confirmed' && data.booking_id) {
+        myBookings.unshift({ id: data.booking_id, resource_id: resourceId, domain, status: 'pending', hold_expires_at: null });
+        seatStates[resourceId] = { status: 'pending', bookingId: data.booking_id };
+        renderSeatMap();
+        renderMyBookings();
+        toast('Queued booking confirmed!', 'success');
+        return;
+      }
+      if (data.status && data.status.startsWith('failed')) {
+        toast('Queue booking failed: ' + data.status, 'error');
         return;
       }
     } catch(e) {}
   }
-  toast('Queue processing...', 'info');
+  toast('Still processing — check dashboard', 'info');
 }
 
 async function commitBooking(id) {
+  const userId = document.getElementById('userId').value || 'anonymous';
   try {
-    var res = await fetch('/bookings/' + id + '/commit', {
-      method: 'POST',
-      headers: { 'X-User-Id': document.getElementById('userField').value || 'anonymous' }
-    });
-    var data = await res.json();
+    const res  = await fetch('/bookings/' + id + '/commit', { method: 'POST', headers: { 'X-User-Id': userId } });
+    const data = await res.json();
     if (res.ok) {
-      var b = myBookings.find(function(x) { return x.id === id; });
-      if (b) { b.status = 'confirmed'; }
-      // Update seat state
-      for (var key in seatStates) {
-        if (seatStates[key].bookingId === id) {
-          seatStates[key].status = 'confirmed';
-        }
-      }
+      const b = myBookings.find(x => x.id === id);
+      if (b) { b.status = 'confirmed'; if (seatStates[b.resource_id]) seatStates[b.resource_id].status = 'confirmed'; }
       renderSeatMap();
-      updateMyBookings();
-      toast('Booking committed!', 'success');
+      renderMyBookings();
+      toast('Booking confirmed!', 'success');
     } else {
       toast('Commit failed: ' + (data.detail || 'Error'), 'error');
     }
-  } catch(e) {
-    toast('Network error: ' + e.message, 'error');
-  }
+  } catch(e) { toast('Network error', 'error'); }
 }
 
 async function cancelBooking(id) {
+  const userId = document.getElementById('userId').value || 'anonymous';
   try {
-    var res = await fetch('/bookings/' + id + '/cancel', {
-      method: 'POST',
-      headers: { 'X-User-Id': document.getElementById('userField').value || 'anonymous' }
-    });
-    var data = await res.json();
+    const res  = await fetch('/bookings/' + id + '/cancel', { method: 'POST', headers: { 'X-User-Id': userId } });
+    const data = await res.json();
     if (res.ok) {
-      var b = myBookings.find(function(x) { return x.id === id; });
-      if (b) { b.status = 'cancelled'; }
-      for (var key in seatStates) {
-        if (seatStates[key].bookingId === id) {
-          seatStates[key].status = 'cancelled';
-        }
-      }
+      const b = myBookings.find(x => x.id === id);
+      if (b) { b.status = 'cancelled'; if (seatStates[b.resource_id]) seatStates[b.resource_id].status = 'cancelled'; }
       renderSeatMap();
-      updateMyBookings();
+      renderMyBookings();
       toast('Booking cancelled', 'info');
     } else {
       toast('Cancel failed: ' + (data.detail || 'Error'), 'error');
     }
-  } catch(e) {
-    toast('Network error: ' + e.message, 'error');
-  }
+  } catch(e) { toast('Network error', 'error'); }
 }
 
-// Initial render
+// ── Init ──────────────────────────────────────────────────────────────────
+onDomainChange();
 renderSeatMap();
 </script>
 </body>

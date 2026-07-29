@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Booking Middleware Platform</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; }
+  h1 { font-size: 2rem; font-weight: 700; margin-bottom: 8px; text-align: center; }
+  .subtitle { color: #94a3b8; font-size: 0.95rem; margin-bottom: 48px; text-align: center; max-width: 520px; }
+  .cards { display: flex; gap: 20px; flex-wrap: wrap; justify-content: center; }
+  .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 28px 32px; width: 240px; text-align: center; text-decoration: none; color: inherit; transition: border-color 0.2s, transform 0.15s; cursor: pointer; }
+  .card:hover { border-color: #38bdf8; transform: translateY(-3px); }
+  .card .icon { font-size: 2.5rem; margin-bottom: 12px; }
+  .card h2 { font-size: 1rem; font-weight: 600; margin-bottom: 6px; }
+  .card p { color: #94a3b8; font-size: 0.8rem; line-height: 1.5; }
+  .badge { display: inline-block; margin-top: 12px; padding: 3px 10px; border-radius: 999px; font-size: 0.7rem; font-weight: 600; background: #1e3a5f20; color: #60a5fa; border: 1px solid #1e3a5f; }
+  .api-link { margin-top: 40px; color: #64748b; font-size: 0.8rem; }
+  .api-link a { color: #38bdf8; text-decoration: none; }
+  .api-link a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<h1>🗂️ Booking Middleware Platform</h1>
+<p class="subtitle">Domain-agnostic ticket booking middleware with high-concurrency queue, adaptive rate limiting, LLM fraud scoring, and anomaly detection.</p>
+
+<div class="cards">
+  <a class="card" href="/apps/admin-dashboard/" target="_blank">
+    <div class="icon">📊</div>
+    <h2>Admin Dashboard</h2>
+    <p>Real-time monitoring of bookings, rate limits, fraud scores, anomaly alerts, and queue depth.</p>
+    <span class="badge">Opens in new tab</span>
+  </a>
+  <a class="card" href="/apps/seat-booking-vendor/" target="_blank">
+    <div class="icon">💺</div>
+    <h2>Seat Booking</h2>
+    <p>Interactive seat map for the <code>seat_booking</code> domain. Reserve, commit, and cancel seats.</p>
+    <span class="badge">Opens in new tab</span>
+  </a>
+  <a class="card" href="/apps/capacity-booking-vendor/" target="_blank">
+    <div class="icon">🎟️</div>
+    <h2>Capacity Booking</h2>
+    <p>General admission and capacity-based booking for <code>capacity_booking</code> and <code>standing_event</code> domains.</p>
+    <span class="badge">Opens in new tab</span>
+  </a>
+</div>
+
+<p class="api-link">
+  API docs: <a href="/docs" target="_blank">/docs (Swagger)</a> &nbsp;·&nbsp; <a href="/redoc" target="_blank">/redoc</a>
+</p>
+</body>
+</html>

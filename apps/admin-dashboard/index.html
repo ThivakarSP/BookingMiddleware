@@ -6,193 +6,330 @@
 <title>Admin Dashboard — Booking Middleware Platform</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #0f172a; color: #e2e8f0; padding: 24px; }
-  h1 { font-size: 1.5rem; font-weight: 600; margin-bottom: 4px; }
-  .subtitle { color: #94a3b8; font-size: 0.85rem; margin-bottom: 24px; }
-  h2 { font-size: 1.1rem; font-weight: 500; margin-bottom: 12px; color: #38bdf8; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; margin-bottom: 24px; }
-  .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.3); }
-  table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
-  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #334155; }
-  th { color: #94a3b8; font-weight: 500; text-transform: uppercase; font-size: 0.7rem; letter-spacing: 0.05em; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; padding: 24px; }
+  h1 { font-size: 1.4rem; font-weight: 700; margin-bottom: 2px; }
+  .subtitle { color: #64748b; font-size: 0.8rem; margin-bottom: 20px; }
+  .nav { display: flex; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; }
+  .nav a { color: #94a3b8; text-decoration: none; font-size: 0.82rem; padding: 4px 12px; border-radius: 6px; border: 1px solid #334155; }
+  .nav a:hover, .nav a.active { color: #38bdf8; border-color: #38bdf8; }
+  .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+  .topbar-right { display: flex; align-items: center; gap: 12px; }
+  .last-updated { color: #64748b; font-size: 0.78rem; }
+  .pulse { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #22c55e; animation: pulse 2s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.3} }
+  .btn { background: #3b82f6; color: #fff; border: none; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 0.8rem; }
+  .btn:hover { background: #2563eb; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; }
+  .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; }
+  .card h2 { font-size: 0.95rem; font-weight: 600; color: #38bdf8; margin-bottom: 12px; display: flex; align-items: center; gap: 6px; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+  th { color: #64748b; font-weight: 500; text-transform: uppercase; font-size: 0.68rem; letter-spacing: 0.05em; padding: 4px 6px; border-bottom: 1px solid #334155; text-align: left; }
+  td { padding: 6px 6px; border-bottom: 1px solid #1e293b; vertical-align: top; }
+  tr:last-child td { border-bottom: none; }
   tr:hover td { background: #1a2538; }
-  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.7rem; font-weight: 600; }
-  .badge-green { background: #065f4620; color: #34d399; border: 1px solid #065f46; }
-  .badge-yellow { background: #854d0e20; color: #fbbf24; border: 1px solid #854d0e; }
-  .badge-red { background: #7f1d1d20; color: #f87171; border: 1px solid #7f1d1d; }
-  .badge-blue { background: #1e3a5f20; color: #60a5fa; border: 1px solid #1e3a5f; }
-  .badge-purple { background: #3b076420; color: #a78bfa; border: 1px solid #3b0764; }
-  .stat-row { display: flex; justify-content: space-between; padding: 4px 0; }
-  .stat-label { color: #94a3b8; }
-  .stat-value { font-weight: 600; }
-  .refresh-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
-  .refresh-bar button { background: #3b82f6; color: #fff; border: none; padding: 6px 16px; border-radius: 6px; cursor: pointer; font-size: 0.8rem; }
-  .refresh-bar button:hover { background: #2563eb; }
-  .refresh-bar .status { color: #94a3b8; font-size: 0.8rem; }
-  .loading { color: #64748b; text-align: center; padding: 20px; }
-  .nav-links { display: flex; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
-  .nav-links a { color: #94a3b8; text-decoration: none; font-size: 0.85rem; padding: 4px 12px; border-radius: 6px; border: 1px solid #334155; }
-  .nav-links a:hover { color: #e2e8f0; border-color: #38bdf8; }
-  pre { background: #0f172a; padding: 8px; border-radius: 6px; font-size: 0.75rem; overflow-x: auto; max-height: 150px; }
+  .badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 0.68rem; font-weight: 600; white-space: nowrap; }
+  .g { background:#065f4620; color:#34d399; border:1px solid #065f46; }
+  .y { background:#854d0e20; color:#fbbf24; border:1px solid #854d0e; }
+  .r { background:#7f1d1d20; color:#f87171; border:1px solid #7f1d1d; }
+  .b { background:#1e3a5f20; color:#60a5fa; border:1px solid #1e3a5f; }
+  .p { background:#3b076420; color:#a78bfa; border:1px solid #3b0764; }
+  .stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .stat-box { background: #0f172a; border-radius: 8px; padding: 10px 12px; }
+  .stat-box .label { color: #64748b; font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px; }
+  .stat-box .value { font-size: 1.4rem; font-weight: 700; }
+  .domain-section { margin-top: 12px; }
+  .domain-title { color: #94a3b8; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 6px; padding-bottom: 4px; border-bottom: 1px solid #334155; }
+  .domain-stats { display: flex; gap: 8px; flex-wrap: wrap; }
+  .domain-stat { background: #0f172a; border-radius: 6px; padding: 6px 10px; font-size: 0.75rem; }
+  .domain-stat .ds-label { color: #64748b; font-size: 0.65rem; }
+  .domain-stat .ds-val { font-weight: 600; }
+  .progress-bar { background: #334155; border-radius: 999px; height: 6px; margin-top: 4px; overflow: hidden; }
+  .progress-fill { height: 100%; border-radius: 999px; }
+  .empty { color: #475569; text-align: center; padding: 24px; font-size: 0.82rem; }
+  pre { background: #0f172a; padding: 6px 8px; border-radius: 4px; font-size: 0.7rem; overflow-x: auto; max-height: 80px; white-space: pre-wrap; word-break: break-all; }
+  .rl-key { font-family: monospace; font-size: 0.72rem; color: #94a3b8; }
+  .rl-val { font-weight: 600; color: #e2e8f0; }
+  .rl-type { font-size: 0.68rem; }
+  .queue-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .queue-bar .q-name { flex: 1; font-size: 0.8rem; }
+  .queue-bar .q-count { font-weight: 700; min-width: 28px; text-align: right; }
+  .queue-bar .q-bar { flex: 2; }
 </style>
 </head>
 <body>
-<h1>&#x1F5A5;&#xFE0F; Booking Middleware Platform</h1>
-<div class="subtitle">Admin Dashboard — Real-time monitoring of bookings, rate limits, fraud scoring, anomaly detection &amp; queue</div>
-<div class="nav-links">
-  <a href="/apps/admin-dashboard/">&#x1F4CA; Dashboard</a>
-  <a href="/apps/seat-booking-vendor/">&#x1F4BA; Seat Booking Demo</a>
-  <a href="/apps/capacity-booking-vendor/">&#x1F39F;&#xFE0F; Capacity Booking Demo</a>
+
+<h1>🖥️ Booking Middleware Platform</h1>
+<div class="subtitle">Admin Dashboard — Redis · RabbitMQ · SQLite · Gemini LLM</div>
+
+<div class="nav">
+  <a href="/apps/admin-dashboard/" class="active">📊 Dashboard</a>
+  <a href="/apps/seat-booking-vendor/">💺 Seat Booking</a>
+  <a href="/apps/capacity-booking-vendor/">🎟️ Capacity Booking</a>
+  <a href="/docs" target="_blank">📖 API Docs</a>
 </div>
-<div class="refresh-bar">
-  <span class="status" id="refreshStatus">Auto-refreshing every 5s</span>
-  <button onclick="refreshAll()">&#x1F504; Refresh Now</button>
+
+<div class="topbar">
+  <span class="last-updated"><span class="pulse"></span> &nbsp;<span id="lastUpdated">Loading...</span></span>
+  <div class="topbar-right">
+    <button class="btn" onclick="refreshAll()">↺ Refresh Now</button>
+  </div>
 </div>
 
 <div class="grid">
-  <div class="card" id="statsCard">
-    <h2>&#x1F4E6; Booking Stats</h2>
-    <div id="statsContent" class="loading">Loading...</div>
+
+  <!-- Booking Stats -->
+  <div class="card">
+    <h2>📦 Booking Stats</h2>
+    <div id="statsContent"><div class="empty">Loading...</div></div>
   </div>
-  <div class="card" id="rateLimitsCard">
-    <h2>&#x1F6A6; Rate Limits</h2>
-    <div id="rateLimitsContent" class="loading">Loading...</div>
+
+  <!-- Queue Status -->
+  <div class="card">
+    <h2>📨 Queue Status (RabbitMQ)</h2>
+    <div id="queueContent"><div class="empty">Loading...</div></div>
   </div>
-  <div class="card" id="fraudCard">
-    <h2>&#x1F6E1;&#xFE0F; Fraud Scores</h2>
-    <div id="fraudContent" class="loading">Loading...</div>
+
+  <!-- Rate Limits -->
+  <div class="card">
+    <h2>🚦 Rate Limits (Redis)</h2>
+    <div id="rateLimitsContent"><div class="empty">Loading...</div></div>
   </div>
-  <div class="card" id="anomalyCard">
-    <h2>&#x1F6A8; Anomaly Alerts</h2>
-    <div id="anomalyContent" class="loading">Loading...</div>
+
+  <!-- Fraud Scores -->
+  <div class="card">
+    <h2>🛡️ Fraud Scores</h2>
+    <div id="fraudContent"><div class="empty">Loading...</div></div>
   </div>
-  <div class="card" id="queueCard">
-    <h2>&#x1F4E8; Queue Status</h2>
-    <div id="queueContent" class="loading">Loading...</div>
+
+  <!-- Anomaly Alerts -->
+  <div class="card">
+    <h2>🚨 Anomaly Alerts</h2>
+    <div id="anomalyContent"><div class="empty">Loading...</div></div>
   </div>
-  <div class="card" id="bookingsCard">
-    <h2>&#x1F4C4; Recent Bookings</h2>
-    <div id="bookingsContent" class="loading">Loading...</div>
+
+  <!-- Recent Bookings -->
+  <div class="card" style="grid-column: 1 / -1;">
+    <h2>📄 Recent Bookings</h2>
+    <div id="bookingsContent"><div class="empty">Loading...</div></div>
   </div>
+
 </div>
 
 <script>
-const API_BASE = '';
-
 async function fetchJSON(url) {
-  const res = await fetch(API_BASE + url);
+  const res = await fetch(url);
   if (!res.ok) throw new Error('HTTP ' + res.status);
   return res.json();
 }
 
-function formatTime(isoStr) {
-  if (!isoStr) return '\u2014';
-  const d = new Date(isoStr);
-  return d.toLocaleTimeString() + ' ' + d.toLocaleDateString();
+function fmt(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
 }
 
+// ── Stats ──────────────────────────────────────────────────────────────────
 function renderStats(data) {
   const domains = data.domains || {};
-  let html = '<div>';
-  html += '<div class="stat-row"><span class="stat-label">Total Bookings</span><span class="stat-value">' + data.total_bookings + '</span></div>';
-  Object.entries(domains).forEach(function(_ref) {
-    var name = _ref[0], s = _ref[1];
-    html += '<div style="margin-top:10px;"><strong style="color:#38bdf8;">' + name + '</strong></div>';
-    html += '<div class="stat-row"><span class="stat-label">Total</span><span class="stat-value">' + s.total + '</span></div>';
-    html += '<div class="stat-row"><span class="stat-label">Pending</span><span class="stat-value"><span class="badge badge-yellow">' + s.pending + '</span></span></div>';
-    html += '<div class="stat-row"><span class="stat-label">Confirmed</span><span class="stat-value"><span class="badge badge-green">' + s.confirmed + '</span></span></div>';
-    html += '<div class="stat-row"><span class="stat-label">Cancelled</span><span class="stat-value"><span class="badge badge-red">' + s.cancelled + '</span></span></div>';
-    html += '<div class="stat-row"><span class="stat-label">Expired</span><span class="stat-value"><span class="badge badge-purple">' + s.expired + '</span></span></div>';
-  });
+  const total = data.total_bookings || 0;
+
+  let html = '<div class="stat-grid" style="margin-bottom:14px;">';
+  html += '<div class="stat-box"><div class="label">Total Bookings</div><div class="value">' + total + '</div></div>';
+  const confirmed = Object.values(domains).reduce((s,d) => s + d.confirmed, 0);
+  const pending   = Object.values(domains).reduce((s,d) => s + d.pending,   0);
+  const cancelled = Object.values(domains).reduce((s,d) => s + d.cancelled, 0);
+  const expired   = Object.values(domains).reduce((s,d) => s + d.expired,   0);
+  html += '<div class="stat-box"><div class="label">Confirmed</div><div class="value" style="color:#34d399;">' + confirmed + '</div></div>';
+  html += '<div class="stat-box"><div class="label">Pending</div><div class="value" style="color:#fbbf24;">' + pending + '</div></div>';
+  html += '<div class="stat-box"><div class="label">Cancelled / Expired</div><div class="value" style="color:#f87171;">' + (cancelled + expired) + '</div></div>';
   html += '</div>';
+
+  Object.entries(domains).forEach(([name, s]) => {
+    const pct = s.total > 0 ? Math.round((s.confirmed / s.total) * 100) : 0;
+    const fillColor = pct > 70 ? '#34d399' : pct > 30 ? '#fbbf24' : '#f87171';
+    html += '<div class="domain-section">';
+    html += '<div class="domain-title">' + name + '</div>';
+    html += '<div class="domain-stats">';
+    html += '<div class="domain-stat"><div class="ds-label">Total</div><div class="ds-val">' + s.total + '</div></div>';
+    html += '<div class="domain-stat"><div class="ds-label">Pending</div><div class="ds-val" style="color:#fbbf24;">' + s.pending + '</div></div>';
+    html += '<div class="domain-stat"><div class="ds-label">Confirmed</div><div class="ds-val" style="color:#34d399;">' + s.confirmed + '</div></div>';
+    html += '<div class="domain-stat"><div class="ds-label">Cancelled</div><div class="ds-val" style="color:#f87171;">' + s.cancelled + '</div></div>';
+    html += '<div class="domain-stat"><div class="ds-label">Expired</div><div class="ds-val" style="color:#a78bfa;">' + s.expired + '</div></div>';
+    html += '</div>';
+    html += '<div class="progress-bar" style="margin-top:6px;"><div class="progress-fill" style="width:' + pct + '%;background:' + fillColor + ';"></div></div>';
+    html += '</div>';
+  });
+
   document.getElementById('statsContent').innerHTML = html;
 }
 
+// ── Queue ──────────────────────────────────────────────────────────────────
+function renderQueue(data) {
+  const queues = data.queues || {};
+  const total  = data.total_depth || 0;
+  const maxDepth = Math.max(...Object.values(queues), 1);
+
+  let html = '<div style="margin-bottom:10px;font-size:0.8rem;">Total depth: <strong>' + total + '</strong></div>';
+  Object.entries(queues).forEach(([name, depth]) => {
+    const pct = Math.round((depth / maxDepth) * 100);
+    const color = depth > 10 ? '#f87171' : depth > 0 ? '#fbbf24' : '#34d399';
+    html += '<div class="queue-bar">';
+    html += '<div class="q-name">' + name + '</div>';
+    html += '<div class="q-bar"><div class="progress-bar"><div class="progress-fill" style="width:' + pct + '%;background:' + color + ';"></div></div></div>';
+    html += '<div class="q-count" style="color:' + color + ';">' + depth + '</div>';
+    html += '</div>';
+  });
+
+  document.getElementById('queueContent').innerHTML = html || '<div class="empty">No queues active</div>';
+}
+
+// ── Rate Limits ────────────────────────────────────────────────────────────
 function renderRateLimits(data) {
-  if (!data || data.length === 0) {
-    document.getElementById('rateLimitsContent').innerHTML = '<div style="color:#64748b;text-align:center;">No rate limit states yet</div>';
+  // data is now { rate_limits: { "rl:global:global": "5", "rl:limit:global:global": "1000", ... } }
+  const limits = data.rate_limits || {};
+  const keys = Object.keys(limits);
+
+  if (keys.length === 0) {
+    document.getElementById('rateLimitsContent').innerHTML = '<div class="empty">No rate limit activity yet</div>';
     return;
   }
-  var html = '<table><thead><tr><th>Scope</th><th>Key</th><th>Limit</th><th>Usage</th><th>Window</th></tr></thead><tbody>';
-  data.forEach(function(r) {
-    html += '<tr><td>' + r.scope + '</td><td style="font-size:0.7rem;">' + r.scope_key + '</td><td>' + r.current_limit + '</td><td>' + r.current_usage + '</td><td>' + formatTime(r.window_start) + '</td></tr>';
+
+  // Separate counters (rl:<scope>:<key>) from adaptive limits (rl:limit:<scope>:<key>)
+  const counters = {};
+  const adaptiveLimits = {};
+
+  keys.forEach(k => {
+    const parts = k.split(':');
+    if (parts[1] === 'limit') {
+      // rl:limit:<scope>:<key>
+      const label = parts.slice(2).join(':');
+      adaptiveLimits[label] = limits[k];
+    } else {
+      // rl:<scope>:<key>
+      const label = parts.slice(1).join(':');
+      counters[label] = limits[k];
+    }
   });
+
+  let html = '<table><thead><tr><th>Scope : Key</th><th>Usage</th><th>Type</th></tr></thead><tbody>';
+  Object.entries(counters).forEach(([label, val]) => {
+    const adaptiveKey = label;
+    const limit = adaptiveLimits[adaptiveKey];
+    const usage = parseInt(val);
+    const lim   = limit ? parseInt(limit) : null;
+    const pct   = lim ? Math.min(100, Math.round((usage / lim) * 100)) : null;
+    const color = pct !== null ? (pct > 80 ? '#f87171' : pct > 50 ? '#fbbf24' : '#34d399') : '#60a5fa';
+
+    html += '<tr>';
+    html += '<td class="rl-key">' + label + '</td>';
+    html += '<td><span style="color:' + color + ';font-weight:600;">' + usage + '</span>' + (lim ? ' <span style="color:#475569;">/ ' + lim + '</span>' : '') + '</td>';
+    html += '<td class="rl-type">' + (limit ? '<span class="badge b">adaptive</span>' : '<span class="badge p">static</span>') + '</td>';
+    html += '</tr>';
+  });
+
+  if (Object.keys(adaptiveLimits).length > 0 && Object.keys(counters).length === 0) {
+    Object.entries(adaptiveLimits).forEach(([label, val]) => {
+      html += '<tr><td class="rl-key">' + label + '</td><td><span style="color:#60a5fa;font-weight:600;">' + val + '</span></td><td class="rl-type"><span class="badge b">limit</span></td></tr>';
+    });
+  }
+
   html += '</tbody></table>';
   document.getElementById('rateLimitsContent').innerHTML = html;
 }
 
+// ── Fraud ──────────────────────────────────────────────────────────────────
 function renderFraud(data) {
   if (!data || data.length === 0) {
-    document.getElementById('fraudContent').innerHTML = '<div style="color:#64748b;text-align:center;">No fraud scores yet</div>';
+    document.getElementById('fraudContent').innerHTML = '<div class="empty">No fraud scores yet</div>';
     return;
   }
-  var html = '<table><thead><tr><th>Pre-Filter</th><th>LLM Score</th><th>Reasoning</th><th>Time</th></tr></thead><tbody>';
-  data.forEach(function(r) {
-    var badgeClass = r.pre_filter_result === 'block' ? 'badge-red' : r.pre_filter_result === 'flag' ? 'badge-yellow' : 'badge-green';
-    html += '<tr><td><span class="badge ' + badgeClass + '">' + r.pre_filter_result + '</span></td><td>' + (r.llm_score != null ? r.llm_score.toFixed(2) : '\u2014') + '</td><td style="font-size:0.7rem;">' + (r.llm_reasoning || '\u2014') + '</td><td>' + formatTime(r.created_at) + '</td></tr>';
+  let html = '<table><thead><tr><th>Pre-Filter</th><th>LLM Score</th><th>Reasoning</th><th>Time</th></tr></thead><tbody>';
+  data.slice(0, 20).forEach(r => {
+    const bc = r.pre_filter_result === 'block' ? 'r' : r.pre_filter_result === 'flag' ? 'y' : 'g';
+    const score = r.llm_score != null ? r.llm_score.toFixed(2) : '—';
+    const scoreColor = r.llm_score >= 0.8 ? '#f87171' : r.llm_score >= 0.5 ? '#fbbf24' : '#34d399';
+    html += '<tr>';
+    html += '<td><span class="badge ' + bc + '">' + r.pre_filter_result + '</span></td>';
+    html += '<td style="color:' + scoreColor + ';font-weight:600;">' + score + '</td>';
+    html += '<td style="font-size:0.7rem;color:#94a3b8;max-width:160px;">' + (r.llm_reasoning || '—') + '</td>';
+    html += '<td style="white-space:nowrap;">' + fmt(r.created_at) + '</td>';
+    html += '</tr>';
   });
   html += '</tbody></table>';
   document.getElementById('fraudContent').innerHTML = html;
 }
 
+// ── Anomalies ──────────────────────────────────────────────────────────────
 function renderAnomalies(data) {
   if (!data || data.length === 0) {
-    document.getElementById('anomalyContent').innerHTML = '<div style="color:#64748b;text-align:center;">No anomaly alerts yet</div>';
+    document.getElementById('anomalyContent').innerHTML = '<div class="empty">No anomaly alerts — system healthy ✓</div>';
     return;
   }
-  var html = '<table><thead><tr><th>Type</th><th>Scope</th><th>Severity</th><th>Details</th><th>Time</th></tr></thead><tbody>';
-  data.forEach(function(r) {
-    var sevClass = r.severity === 'high' ? 'badge-red' : r.severity === 'medium' ? 'badge-yellow' : 'badge-blue';
-    html += '<tr><td>' + r.anomaly_type + '</td><td>' + r.scope + '</td><td><span class="badge ' + sevClass + '">' + r.severity + '</span></td><td><pre>' + JSON.stringify(r.details) + '</pre></td><td>' + formatTime(r.detected_at) + '</td></tr>';
+  let html = '';
+  data.slice(0, 15).forEach(r => {
+    const sc = r.severity === 'high' ? 'r' : r.severity === 'medium' ? 'y' : 'b';
+    const det = r.details || {};
+    const pills = Object.entries(det).map(([k,v]) =>
+      '<span style="background:#0f172a;border-radius:4px;padding:2px 7px;font-size:0.7rem;display:inline-block;margin:2px 2px 0 0;">'
+      + '<span style="color:#64748b;">' + k.replace('current_value','val').replace('sigma','\u03c3') + ':</span>'
+      + '<b style="color:#e2e8f0;margin-left:3px;">' + (typeof v === 'number' ? v.toFixed(2) : v) + '</b></span>'
+    ).join('');
+    html += '<div style="padding:8px 0;border-bottom:1px solid #1e293b;">';
+    html += '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px;">';
+    html += '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">';
+    html += '<span class="badge ' + sc + '">' + r.severity + '</span>';
+    html += '<span style="font-size:0.78rem;font-weight:600;">' + r.anomaly_type + '</span>';
+    html += '<span class="badge b">' + r.scope + '</span>';
+    html += '</div>';
+    html += '<span style="font-size:0.72rem;color:#64748b;white-space:nowrap;">' + fmt(r.detected_at) + '</span>';
+    html += '</div>';
+    html += '<div>' + pills + '</div>';
+    html += '</div>';
   });
-  html += '</tbody></table>';
   document.getElementById('anomalyContent').innerHTML = html;
 }
 
-function renderQueue(data) {
-  var queues = data.queues || {};
-  var html = '<div>';
-  html += '<div class="stat-row"><span class="stat-label">Total Queue Depth</span><span class="stat-value">' + data.total_depth + '</span></div>';
-  Object.entries(queues).forEach(function(_ref2) {
-    var name = _ref2[0], depth = _ref2[1];
-    html += '<div class="stat-row"><span class="stat-label">' + name + '</span><span class="stat-value">' + depth + '</span></div>';
-  });
-  html += '</div>';
-  document.getElementById('queueContent').innerHTML = html;
-}
-
+// ── Bookings ───────────────────────────────────────────────────────────────
 function renderBookings(data) {
   if (!data || data.length === 0) {
-    document.getElementById('bookingsContent').innerHTML = '<div style="color:#64748b;text-align:center;">No bookings yet</div>';
+    document.getElementById('bookingsContent').innerHTML = '<div class="empty">No bookings yet</div>';
     return;
   }
-  var html = '<table><thead><tr><th>ID</th><th>Domain</th><th>Resource</th><th>User</th><th>Status</th><th>Created</th></tr></thead><tbody>';
-  data.forEach(function(r) {
-    var statusClass = r.status === 'confirmed' ? 'badge-green' : r.status === 'pending' ? 'badge-yellow' : r.status === 'cancelled' ? 'badge-red' : 'badge-purple';
-    html += '<tr><td style="font-size:0.65rem;">' + r.id.substring(0, 8) + '...</td><td>' + r.domain + '</td><td>' + r.resource_id + '</td><td>' + r.user_id + '</td><td><span class="badge ' + statusClass + '">' + r.status + '</span></td><td>' + formatTime(r.created_at) + '</td></tr>';
+  let html = '<table><thead><tr><th>ID</th><th>Domain</th><th>Resource</th><th>User</th><th>Status</th><th>Hold Expires</th><th>Created</th></tr></thead><tbody>';
+  data.forEach(r => {
+    const sc = r.status === 'confirmed' ? 'g' : r.status === 'pending' ? 'y' : r.status === 'cancelled' ? 'r' : 'p';
+    const expired = r.hold_expires_at && new Date(r.hold_expires_at) < new Date();
+    html += '<tr>';
+    html += '<td style="font-family:monospace;font-size:0.68rem;">' + r.id.substring(0, 8) + '…</td>';
+    html += '<td><span class="badge b">' + r.domain + '</span></td>';
+    html += '<td style="font-weight:600;">' + r.resource_id + '</td>';
+    html += '<td style="color:#94a3b8;">' + r.user_id + '</td>';
+    html += '<td><span class="badge ' + sc + '">' + r.status + '</span></td>';
+    html += '<td style="font-size:0.75rem;color:' + (expired ? '#f87171' : '#94a3b8') + ';">' + (r.hold_expires_at ? fmt(r.hold_expires_at) : '—') + '</td>';
+    html += '<td style="font-size:0.75rem;color:#64748b;">' + fmt(r.created_at) + '</td>';
+    html += '</tr>';
   });
   html += '</tbody></table>';
   document.getElementById('bookingsContent').innerHTML = html;
 }
 
+// ── Refresh ────────────────────────────────────────────────────────────────
 async function refreshAll() {
-  document.getElementById('refreshStatus').textContent = 'Refreshing...';
-  try {
-    var results = await Promise.all([
-      fetchJSON('/admin/stats').then(renderStats).catch(function(e) { document.getElementById('statsContent').innerHTML = '<div style="color:#f87171;">Error: ' + e.message + '</div>'; }),
-      fetchJSON('/admin/rate-limits').then(renderRateLimits).catch(function(e) { document.getElementById('rateLimitsContent').innerHTML = '<div style="color:#f87171;">Error: ' + e.message + '</div>'; }),
-      fetchJSON('/admin/fraud-scores').then(renderFraud).catch(function(e) { document.getElementById('fraudContent').innerHTML = '<div style="color:#f87171;">Error: ' + e.message + '</div>'; }),
-      fetchJSON('/admin/anomaly-alerts').then(renderAnomalies).catch(function(e) { document.getElementById('anomalyContent').innerHTML = '<div style="color:#f87171;">Error: ' + e.message + '</div>'; }),
-      fetchJSON('/admin/queue-status').then(renderQueue).catch(function(e) { document.getElementById('queueContent').innerHTML = '<div style="color:#f87171;">Error: ' + e.message + '</div>'; }),
-      fetchJSON('/admin/bookings').then(renderBookings).catch(function(e) { document.getElementById('bookingsContent').innerHTML = '<div style="color:#f87171;">Error: ' + e.message + '</div>'; })
-    ]);
-    document.getElementById('refreshStatus').textContent = 'Last updated: ' + new Date().toLocaleTimeString();
-  } catch (e) {
-    document.getElementById('refreshStatus').textContent = 'Refresh failed: ' + e.message;
-  }
+  const set = (id, html) => document.getElementById(id).innerHTML = html;
+  const err = (id, e) => set(id, '<div style="color:#f87171;font-size:0.8rem;">Error: ' + e.message + '</div>');
+
+  await Promise.all([
+    fetchJSON('/admin/stats').then(renderStats).catch(e => err('statsContent', e)),
+    fetchJSON('/admin/queue-status').then(renderQueue).catch(e => err('queueContent', e)),
+    fetchJSON('/admin/rate-limits').then(renderRateLimits).catch(e => err('rateLimitsContent', e)),
+    fetchJSON('/admin/fraud-scores').then(renderFraud).catch(e => err('fraudContent', e)),
+    fetchJSON('/admin/anomaly-alerts').then(renderAnomalies).catch(e => err('anomalyContent', e)),
+    fetchJSON('/admin/bookings').then(renderBookings).catch(e => err('bookingsContent', e)),
+  ]);
+
+  document.getElementById('lastUpdated').textContent = 'Last updated: ' + new Date().toLocaleTimeString();
 }
 
-// Auto-refresh every 5 seconds
 setInterval(refreshAll, 5000);
 refreshAll();
 </script>

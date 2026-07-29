@@ -6,287 +6,387 @@
 <title>Capacity Booking — Booking Middleware Platform</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #0f172a; color: #e2e8f0; padding: 24px; }
-  h1 { font-size: 1.5rem; font-weight: 600; margin-bottom: 4px; }
-  .subtitle { color: #94a3b8; font-size: 0.85rem; margin-bottom: 24px; }
-  h2 { font-size: 1.1rem; font-weight: 500; margin-bottom: 12px; color: #38bdf8; }
-  .layout { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 24px; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; padding: 24px; }
+  h1 { font-size: 1.4rem; font-weight: 700; margin-bottom: 2px; }
+  .subtitle { color: #64748b; font-size: 0.8rem; margin-bottom: 20px; }
+  .nav { display: flex; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; }
+  .nav a { color: #94a3b8; text-decoration: none; font-size: 0.82rem; padding: 4px 12px; border-radius: 6px; border: 1px solid #334155; }
+  .nav a:hover { color: #e2e8f0; border-color: #38bdf8; }
+  .nav a.active { color: #38bdf8; border-color: #38bdf8; }
+  .layout { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
   @media (max-width: 800px) { .layout { grid-template-columns: 1fr; } }
-  .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; }
-  table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
-  th, td { text-align: left; padding: 8px; border-bottom: 1px solid #334155; }
-  th { color: #94a3b8; font-weight: 500; text-transform: uppercase; font-size: 0.7rem; letter-spacing: 0.05em; }
+  .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+  .card h2 { font-size: 0.95rem; font-weight: 600; color: #38bdf8; margin-bottom: 12px; }
+  label { display: block; font-size: 0.72rem; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px; }
+  input, select { background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 6px; padding: 7px 10px; font-size: 0.85rem; width: 100%; margin-bottom: 10px; }
+  input:focus, select:focus { outline: none; border-color: #38bdf8; }
+  .btn { border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 0.82rem; font-weight: 600; }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .btn-green { background: #059669; color: #fff; }
+  .btn-green:hover:not(:disabled) { background: #047857; }
+  .btn-red { background: #dc2626; color: #fff; }
+  .btn-red:hover:not(:disabled) { background: #b91c1c; }
+  .btn-blue { background: #3b82f6; color: #fff; }
+  .btn-blue:hover:not(:disabled) { background: #2563eb; }
+  .btn-sm { padding: 3px 9px; font-size: 0.72rem; }
+  .badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 0.68rem; font-weight: 600; }
+  .g { background:#065f4620; color:#34d399; border:1px solid #065f46; }
+  .y { background:#854d0e20; color:#fbbf24; border:1px solid #854d0e; }
+  .r { background:#7f1d1d20; color:#f87171; border:1px solid #7f1d1d; }
+  .p { background:#3b076420; color:#a78bfa; border:1px solid #3b0764; }
+  .b { background:#1e3a5f20; color:#60a5fa; border:1px solid #1e3a5f; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+  th { color: #64748b; font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.05em; padding: 4px 6px; border-bottom: 1px solid #334155; text-align: left; }
+  td { padding: 6px 6px; border-bottom: 1px solid #1e293b; }
+  tr:last-child td { border-bottom: none; }
   tr:hover td { background: #1a2538; }
-  .btn { background: #3b82f6; color: #fff; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 0.85rem; }
-  .btn:hover { background: #2563eb; }
-  .btn:disabled { background: #475569; cursor: not-allowed; }
-  .btn-sm { padding: 4px 10px; font-size: 0.75rem; }
-  .btn-green { background: #059669; }
-  .btn-green:hover { background: #047857; }
-  .btn-red { background: #dc2626; }
-  .btn-red:hover { background: #b91c1c; }
-  .btn-yellow { background: #d97706; }
-  .btn-yellow:hover { background: #b45309; }
-  input, select { background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 6px; padding: 8px 12px; font-size: 0.85rem; width: 100%; }
-  label { display: block; margin-bottom: 4px; font-size: 0.75rem; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; }
-  .form-group { margin-bottom: 12px; }
-  .progress-bar { background: #334155; border-radius: 999px; height: 8px; margin: 4px 0 8px; overflow: hidden; }
-  .progress-fill { height: 100%; border-radius: 999px; transition: width 0.3s; }
-  .fill-green { background: #34d399; }
-  .fill-yellow { background: #fbbf24; }
-  .fill-red { background: #f87171; }
-  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.7rem; font-weight: 600; }
-  .badge-green { background: #065f4620; color: #34d399; border: 1px solid #065f46; }
-  .badge-yellow { background: #854d0e20; color: #fbbf24; border: 1px solid #854d0e; }
-  .badge-red { background: #7f1d1d20; color: #f87171; border: 1px solid #7f1d1d; }
-  .badge-purple { background: #3b076420; color: #a78bfa; border: 1px solid #3b0764; }
-  .badge-blue { background: #1e3a5f20; color: #60a5fa; border: 1px solid #1e3a5f; }
-  .nav-links { display: flex; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
-  .nav-links a { color: #94a3b8; text-decoration: none; font-size: 0.85rem; padding: 4px 12px; border-radius: 6px; border: 1px solid #334155; }
-  .nav-links a:hover { color: #e2e8f0; border-color: #38bdf8; }
-  .nav-links a.active { color: #38bdf8; border-color: #38bdf8; }
-  .toast { position: fixed; top: 20px; right: 20px; padding: 12px 20px; border-radius: 8px; font-size: 0.85rem; z-index: 1000; animation: slideIn 0.3s ease; }
+  .toast { position: fixed; top: 20px; right: 20px; padding: 10px 18px; border-radius: 8px; font-size: 0.82rem; z-index: 1000; animation: slideIn 0.3s ease; max-width: 320px; }
   .toast-success { background: #065f46; color: #34d399; border: 1px solid #34d399; }
-  .toast-error { background: #7f1d1d; color: #f87171; border: 1px solid #f87171; }
-  .toast-info { background: #1e3a5f; color: #60a5fa; border: 1px solid #60a5fa; }
-  @keyframes slideIn { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
-  .loading { color: #64748b; text-align: center; padding: 40px; }
-  .resource-list { max-height: 400px; overflow-y: auto; }
+  .toast-error   { background: #7f1d1d; color: #f87171; border: 1px solid #f87171; }
+  .toast-info    { background: #1e3a5f; color: #60a5fa; border: 1px solid #60a5fa; }
+  @keyframes slideIn { from { transform: translateX(110%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+  .progress-bar { background: #334155; border-radius: 999px; height: 8px; margin: 4px 0; overflow: hidden; }
+  .progress-fill { height: 100%; border-radius: 999px; transition: width 0.3s; }
+  .domain-info { background: #0f172a; border-radius: 6px; padding: 8px 10px; margin-bottom: 10px; font-size: 0.78rem; }
+  .domain-info .di-row { display: flex; justify-content: space-between; padding: 2px 0; }
+  .domain-info .di-label { color: #64748b; }
+  .domain-info .di-val { font-weight: 600; }
+  .resource-btn { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 10px 12px; cursor: pointer; transition: border-color 0.15s; margin-bottom: 8px; width: 100%; text-align: left; }
+  .resource-btn:hover { border-color: #38bdf8; }
+  .resource-btn.selected { border-color: #3b82f6; background: #1e3a5f20; }
+  .resource-btn .r-name { font-weight: 600; font-size: 0.85rem; }
+  .resource-btn .r-id   { color: #64748b; font-size: 0.72rem; font-family: monospace; }
+  .resource-btn .r-cap  { font-size: 0.72rem; color: #94a3b8; margin-top: 4px; }
+  .countdown { font-size: 0.72rem; color: #fbbf24; font-weight: 600; }
+  .countdown.expired { color: #f87171; }
+  .empty { color: #475569; text-align: center; padding: 20px; font-size: 0.82rem; }
+  .result-msg { margin-top: 8px; font-size: 0.8rem; padding: 6px 10px; border-radius: 6px; }
+  .result-ok  { background: #065f4620; color: #34d399; border: 1px solid #065f46; }
+  .result-err { background: #7f1d1d20; color: #f87171; border: 1px solid #7f1d1d; }
 </style>
 </head>
 <body>
-<h1>&#x1F39F;&#xFE0F; Capacity Booking Vendor</h1>
-<div class="subtitle">General Admission &amp; Capacity-based event booking using the Booking Middleware Platform</div>
-<div class="nav-links">
-  <a href="/apps/admin-dashboard/">&#x1F4CA; Dashboard</a>
-  <a href="/apps/seat-booking-vendor/">&#x1F4BA; Seat Booking</a>
-  <a href="/apps/capacity-booking-vendor/" class="active">&#x1F39F;&#xFE0F; Capacity Booking</a>
+
+<h1>🎟️ Capacity Booking Vendor</h1>
+<div class="subtitle">General admission, capacity-based, and standing event booking</div>
+
+<div class="nav">
+  <a href="/apps/admin-dashboard/">📊 Dashboard</a>
+  <a href="/apps/seat-booking-vendor/">💺 Seat Booking</a>
+  <a href="/apps/capacity-booking-vendor/" class="active">🎟️ Capacity Booking</a>
 </div>
 
 <div class="layout">
+  <!-- Left: resources + bookings -->
   <div>
-    <div class="card" style="margin-bottom:16px;">
-      <h2>&#x1F4CB; Available Resources</h2>
-      <div class="resource-list" id="resourceList">
-        <div class="loading">Loading resources...</div>
-      </div>
+    <div class="card">
+      <h2>📋 Available Resources</h2>
+      <div id="resourceList"></div>
     </div>
     <div class="card">
-      <h2>&#x1F4DD; My Bookings</h2>
-      <div id="myBookingsList">
-        <div class="loading">No bookings yet. Make a booking using the form.</div>
-      </div>
+      <h2>📄 My Bookings</h2>
+      <div id="myBookingsList"><div class="empty">No bookings yet</div></div>
     </div>
   </div>
+
+  <!-- Right: booking form -->
   <div>
     <div class="card">
-      <h2>&#x1F6D2; New Booking</h2>
-      <div class="form-group">
-        <label for="userField">User ID (X-User-Id header)</label>
-        <input type="text" id="userField" value="capacity_user_1" placeholder="e.g. capacity_user_1">
-      </div>
-      <div class="form-group">
-        <label for="resourceField">Resource ID</label>
-        <input type="text" id="resourceField" value="VIP_AREA_1" placeholder="e.g. VIP_AREA_1">
-      </div>
-      <div class="form-group">
-        <label for="domainField">Domain</label>
-        <select id="domainField">
-          <option value="capacity_booking">capacity_booking (GA, overbooking 5%)</option>
-          <option value="standing_event">standing_event (Ticket Tier)</option>
-          <option value="slot_booking">slot_booking (Time Slot)</option>
-        </select>
-      </div>
-      <div class="form-group">
-        <label for="extraField">Extra Data (JSON)</label>
-        <input type="text" id="extraField" value='{"travel_time_mins":30,"distance_km":10}'>
-      </div>
-      <button class="btn btn-green" onclick="makeBooking()" id="bookBtn">&#x1F514; Reserve</button>
-      <div id="bookResult" style="margin-top:12px;"></div>
+      <h2>🛒 New Booking</h2>
+
+      <label>User ID</label>
+      <input type="text" id="userId" value="capacity_user_1">
+
+      <label>Domain</label>
+      <select id="domainSelect" onchange="onDomainChange()">
+        <option value="capacity_booking">capacity_booking — GA, overbooking 5%, cancellable</option>
+        <option value="standing_event">standing_event — ticket tier, no refunds</option>
+      </select>
+
+      <div class="domain-info" id="domainInfo"></div>
+
+      <label>Resource ID</label>
+      <input type="text" id="resourceId" placeholder="e.g. VIP_AREA_1">
+      <div style="font-size:0.72rem;color:#64748b;margin-top:-6px;margin-bottom:10px;" id="resourceHint"></div>
+
+      <label>Extra Data (JSON)</label>
+      <input type="text" id="extraData" value='{"travel_time_mins":30,"distance_km":10}'>
+
+      <button class="btn btn-green" onclick="makeBooking()" id="bookBtn">🔔 Reserve</button>
+      <div id="bookResult"></div>
     </div>
   </div>
 </div>
 
-<div id="toast"></div>
+<div id="toastEl"></div>
 
 <script>
-var myBookings = [];
-var knownResources = [
-  { id: 'VIP_AREA_1', name: 'VIP Area', maxCapacity: 52, domain: 'capacity_booking' },
-  { id: 'GENERAL_ADMIT_1', name: 'General Admission Floor', maxCapacity: 52, domain: 'capacity_booking' },
-  { id: 'EARLYBIRD', name: 'Early Bird Tier', maxCapacity: 1000, domain: 'standing_event' },
-  { id: 'VIP', name: 'VIP Ticket Tier', maxCapacity: 1000, domain: 'standing_event' },
-  { id: 'GENERAL', name: 'General Ticket Tier', maxCapacity: 1000, domain: 'standing_event' }
-];
+// ── Domain rules (mirrors config/domains/*.yaml) ──────────────────────────
+const DOMAIN_RULES = {
+  capacity_booking: {
+    hold_secs: 1800,
+    cancel_rule: 'allowed',
+    capacity_mode: 'overbooking_allowed',
+    overbooking_pct: 5,
+    max_capacity: 50,
+    resource_regex: /^[A-Z0-9_]+$/,
+    label: '30 min hold · Cancellable · Overbooking +5%',
+    resources: [
+      { id: 'VIP_AREA_1',      name: 'VIP Area',               max: 52 },
+      { id: 'GENERAL_ADMIT_1', name: 'General Admission Floor', max: 52 },
+      { id: 'PREMIUM_ZONE',    name: 'Premium Zone',            max: 52 },
+    ]
+  },
+  standing_event: {
+    hold_secs: 1200,
+    cancel_rule: 'strict_no_refunds',
+    capacity_mode: 'strict',
+    max_capacity: 1000,
+    resource_regex: /^(VIP|GENERAL|EARLYBIRD)$/,
+    label: '20 min hold · No refunds after confirm · Strict capacity',
+    resources: [
+      { id: 'EARLYBIRD', name: 'Early Bird Tier', max: 1000 },
+      { id: 'GENERAL',   name: 'General Tier',    max: 1000 },
+      { id: 'VIP',       name: 'VIP Tier',        max: 1000 },
+    ]
+  }
+};
 
+let myBookings = [];
+let bookingCounts = {};   // resourceId -> count of active bookings (local estimate)
+let countdownInterval = null;
+
+// ── Helpers ───────────────────────────────────────────────────────────────
 function toast(msg, type) {
-  var t = document.getElementById('toast');
-  t.innerHTML = '<div class="toast toast-' + type + '">' + msg + '</div>';
-  setTimeout(function() { t.innerHTML = ''; }, 4000);
+  const el = document.getElementById('toastEl');
+  el.innerHTML = '<div class="toast toast-' + type + '">' + msg + '</div>';
+  setTimeout(() => el.innerHTML = '', 4000);
 }
 
-function updateResourceList() {
-  var el = document.getElementById('resourceList');
-  var html = '<table><thead><tr><th>Resource</th><th>Domain</th><th>Capacity</th><th>Status</th></tr></thead><tbody>';
-  knownResources.forEach(function(r) {
-    var usage = myBookings.filter(function(b) { return b.resource_id === r.id && (b.status === 'confirmed' || b.status === 'pending'); }).length;
-    var pct = Math.min(100, Math.round((usage / r.maxCapacity) * 100));
-    var fillClass = pct > 80 ? 'fill-red' : pct > 60 ? 'fill-yellow' : 'fill-green';
+function currentDomain() { return document.getElementById('domainSelect').value; }
+
+function canCancel(booking) {
+  const rule = DOMAIN_RULES[booking.domain]?.cancel_rule;
+  if (booking.status === 'pending') return true;
+  if (booking.status !== 'confirmed') return false;
+  return rule === 'allowed';
+}
+
+// ── Domain change ─────────────────────────────────────────────────────────
+function onDomainChange() {
+  const d = currentDomain();
+  const r = DOMAIN_RULES[d];
+  const cancelLabel = r.cancel_rule === 'strict_no_refunds'
+    ? '<span style="color:#f87171;">No refunds after confirm</span>'
+    : '<span style="color:#34d399;">Cancellable anytime</span>';
+
+  document.getElementById('domainInfo').innerHTML =
+    '<div class="di-row"><span class="di-label">Hold duration</span><span class="di-val">' + (r.hold_secs/60) + ' min</span></div>' +
+    '<div class="di-row"><span class="di-label">Cancellation</span><span class="di-val">' + cancelLabel + '</span></div>' +
+    '<div class="di-row"><span class="di-label">Capacity mode</span><span class="di-val">' + r.capacity_mode + (r.overbooking_pct ? ' (+' + r.overbooking_pct + '%)' : '') + '</span></div>';
+
+  document.getElementById('resourceHint').textContent = 'Regex: ' + r.resource_regex.toString();
+  document.getElementById('resourceId').value = r.resources[0]?.id || '';
+  renderResourceList();
+}
+
+// ── Resource list ─────────────────────────────────────────────────────────
+function renderResourceList() {
+  const d = currentDomain();
+  const resources = DOMAIN_RULES[d].resources;
+  const maxCap = DOMAIN_RULES[d].max_capacity;
+
+  let html = '';
+  resources.forEach(res => {
+    const count = bookingCounts[res.id] || 0;
+    const pct   = Math.min(100, Math.round((count / res.max) * 100));
+    const fillColor = pct >= 100 ? '#f87171' : pct > 70 ? '#fbbf24' : '#34d399';
+    const isSel = document.getElementById('resourceId')?.value === res.id;
+
+    html += '<div class="resource-btn' + (isSel ? ' selected' : '') + '" onclick="selectResource(\'' + res.id + '\')">';
+    html += '<div class="r-name">' + res.name + '</div>';
+    html += '<div class="r-id">' + res.id + '</div>';
+    html += '<div class="r-cap">' + count + ' / ' + res.max + ' booked';
+    if (pct >= 100) html += ' <span class="badge r">Full</span>';
+    html += '</div>';
+    html += '<div class="progress-bar"><div class="progress-fill" style="width:' + pct + '%;background:' + fillColor + ';"></div></div>';
+    html += '</div>';
+  });
+
+  document.getElementById('resourceList').innerHTML = html;
+}
+
+function selectResource(id) {
+  document.getElementById('resourceId').value = id;
+  renderResourceList();
+}
+
+// ── Bookings list ─────────────────────────────────────────────────────────
+function renderMyBookings() {
+  const el = document.getElementById('myBookingsList');
+  if (myBookings.length === 0) { el.innerHTML = '<div class="empty">No bookings yet</div>'; return; }
+
+  let html = '<table><thead><tr><th>Resource</th><th>Domain</th><th>Status</th><th>Hold</th><th>Actions</th></tr></thead><tbody>';
+  myBookings.forEach(b => {
+    const sc = b.status === 'confirmed' ? 'g' : b.status === 'pending' ? 'y' : b.status === 'cancelled' ? 'r' : 'p';
+    const holdHtml = b.status === 'pending' && b.hold_expires_at
+      ? '<span class="countdown" id="cd-' + b.id + '">...</span>'
+      : '—';
+
+    let actions = '—';
+    if (b.status === 'pending') {
+      actions = '<button class="btn btn-blue btn-sm" onclick="commitBooking(\'' + b.id + '\')">Commit</button> '
+              + '<button class="btn btn-red btn-sm" onclick="cancelBooking(\'' + b.id + '\')">Cancel</button>';
+    } else if (b.status === 'confirmed' && canCancel(b)) {
+      actions = '<button class="btn btn-red btn-sm" onclick="cancelBooking(\'' + b.id + '\')">Cancel</button>';
+    } else if (b.status === 'confirmed') {
+      actions = '<span style="color:#475569;font-size:0.72rem;">No refunds</span>';
+    }
+
     html += '<tr>';
-    html += '<td>' + r.name + ' <span style="color:#64748b;font-size:0.7rem;">(' + r.id + ')</span></td>';
-    html += '<td>' + r.domain + '</td>';
-    html += '<td>' + usage + ' / ' + r.maxCapacity + '<div class="progress-bar"><div class="progress-fill ' + fillClass + '" style="width:' + pct + '%;"></div></div></td>';
-    html += '<td>' + (pct >= 100 ? '<span class="badge badge-red">Full</span>' : '<span class="badge badge-green">Available</span>') + '</td>';
+    html += '<td style="font-weight:600;">' + b.resource_id + '</td>';
+    html += '<td><span class="badge b">' + b.domain + '</span></td>';
+    html += '<td><span class="badge ' + sc + '">' + b.status + '</span></td>';
+    html += '<td>' + holdHtml + '</td>';
+    html += '<td>' + actions + '</td>';
     html += '</tr>';
   });
   html += '</tbody></table>';
   el.innerHTML = html;
+  startCountdowns();
 }
 
-function updateMyBookings() {
-  var el = document.getElementById('myBookingsList');
-  if (myBookings.length === 0) {
-    el.innerHTML = '<div class="loading">No bookings yet. Make a booking using the form.</div>';
+function startCountdowns() {
+  if (countdownInterval) clearInterval(countdownInterval);
+  countdownInterval = setInterval(() => {
+    myBookings.forEach(b => {
+      if (b.status !== 'pending' || !b.hold_expires_at) return;
+      const el = document.getElementById('cd-' + b.id);
+      if (!el) return;
+      const secs = Math.floor((new Date(b.hold_expires_at) - Date.now()) / 1000);
+      if (secs <= 0) {
+        el.textContent = 'Expired'; el.classList.add('expired');
+        b.status = 'expired';
+        renderMyBookings();
+      } else {
+        const m = Math.floor(secs / 60), s = secs % 60;
+        el.textContent = m + ':' + String(s).padStart(2, '0');
+      }
+    });
+  }, 1000);
+}
+
+// ── API calls ─────────────────────────────────────────────────────────────
+async function makeBooking() {
+  const domain     = currentDomain();
+  const resourceId = document.getElementById('resourceId').value.trim();
+  const userId     = document.getElementById('userId').value || 'anonymous';
+  const rules      = DOMAIN_RULES[domain];
+
+  if (!resourceId) { toast('Enter a resource ID', 'error'); return; }
+  if (!rules.resource_regex.test(resourceId)) {
+    toast('Invalid resource ID for ' + domain + '. Expected: ' + rules.resource_regex, 'error');
+    document.getElementById('bookResult').innerHTML = '<div class="result-msg result-err">❌ Invalid resource ID format. Expected pattern: ' + rules.resource_regex + '</div>';
     return;
   }
-  var html = '<table><thead><tr><th>ID</th><th>Resource</th><th>Domain</th><th>Status</th><th>Actions</th></tr></thead><tbody>';
-  myBookings.forEach(function(b) {
-    var statusClass = b.status === 'confirmed' ? 'badge-green' : b.status === 'pending' ? 'badge-yellow' : b.status === 'cancelled' ? 'badge-red' : 'badge-purple';
-    html += '<tr>';
-    html += '<td style="font-size:0.65rem;">' + b.id.substring(0, 8) + '...</td>';
-    html += '<td>' + b.resource_id + '</td>';
-    html += '<td>' + b.domain + '</td>';
-    html += '<td><span class="badge ' + statusClass + '">' + b.status + '</span></td>';
-    html += '<td>';
-    if (b.status === 'pending') {
-      html += '<button class="btn btn-sm btn-green" onclick="commitBooking(\'' + b.id + '\')">Commit</button> ';
-      html += '<button class="btn btn-sm btn-red" onclick="cancelBooking(\'' + b.id + '\')">Cancel</button>';
-    } else if (b.status === 'confirmed') {
-      html += '<button class="btn btn-sm btn-red" onclick="cancelBooking(\'' + b.id + '\')">Cancel</button>';
-    } else {
-      html += '\u2014';
-    }
-    html += '</td></tr>';
-  });
-  html += '</tbody></table>';
-  el.innerHTML = html;
-}
 
-async function makeBooking() {
-  var btn = document.getElementById('bookBtn');
-  btn.disabled = true;
-  btn.textContent = 'Booking...';
-  var resultEl = document.getElementById('bookResult');
-  resultEl.innerHTML = '';
+  let extra = {};
+  try { extra = JSON.parse(document.getElementById('extraData').value); } catch(e) {}
 
-  var user = document.getElementById('userField').value || 'anonymous';
-  var resource = document.getElementById('resourceField').value;
-  var domain = document.getElementById('domainField').value;
-  var extraRaw = document.getElementById('extraField').value;
-  var extra = {};
-  try { extra = JSON.parse(extraRaw); } catch(e) { extra = {}; }
+  const btn = document.getElementById('bookBtn');
+  btn.disabled = true; btn.textContent = 'Reserving...';
 
   try {
-    var res = await fetch('/bookings', {
+    const res  = await fetch('/bookings', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-User-Id': user },
-      body: JSON.stringify({ domain: domain, resource_id: resource, extra_data: extra })
+      headers: { 'Content-Type': 'application/json', 'X-User-Id': userId },
+      body: JSON.stringify({ domain, resource_id: resourceId, extra_data: extra })
     });
-    var data = await res.json();
-    if (res.ok || res.status === 202) {
-      var bookingId = data.booking_id;
-      var status = data.status || 'queued';
-      myBookings.unshift({ id: bookingId, resource_id: resource, domain: domain, status: status, hold_expires_at: data.hold_expires_at });
-      updateMyBookings();
-      updateResourceList();
+    const data = await res.json();
 
-      if (res.status === 202) {
-        resultEl.innerHTML = '<div style="color:#fbbf24;">&#x1F4E4; Request queued. Message ID: ' + data.message_id + '</div>';
-        toast('Booking queued (rate limit exceeded)', 'info');
-        // Poll for completion
-        pollQueue(data.message_id, bookingId);
-      } else {
-        resultEl.innerHTML = '<div style="color:#34d399;">&#x2705; Booking created: ' + bookingId.substring(0, 8) + '... (Status: ' + status + ')</div>';
-        toast('Booking successful!', 'success');
-      }
+    if (res.ok) {
+      myBookings.unshift({ id: data.booking_id, resource_id: resourceId, domain, status: data.status, hold_expires_at: data.hold_expires_at });
+      bookingCounts[resourceId] = (bookingCounts[resourceId] || 0) + 1;
+      renderResourceList();
+      renderMyBookings();
+      document.getElementById('bookResult').innerHTML = '<div class="result-msg result-ok">✅ Reserved ' + resourceId + ' — commit before hold expires</div>';
+      toast('Booking reserved!', 'success');
+    } else if (res.status === 202) {
+      document.getElementById('bookResult').innerHTML = '<div class="result-msg result-ok">📤 Queued — message ID: ' + data.message_id + '</div>';
+      toast('Rate limited — queued for processing', 'info');
+      pollQueue(data.message_id, resourceId, domain);
     } else if (res.status === 403) {
-      resultEl.innerHTML = '<div style="color:#f87171;">&#x26D4; Fraud filter blocked this request</div>';
-      toast('Booking blocked by fraud filter', 'error');
+      document.getElementById('bookResult').innerHTML = '<div class="result-msg result-err">⛔ Blocked by fraud filter</div>';
+      toast('Blocked by fraud filter', 'error');
     } else {
-      resultEl.innerHTML = '<div style="color:#f87171;">&#x274C; Error: ' + (data.detail || 'Unknown error') + '</div>';
-      toast('Booking failed: ' + (data.detail || 'Unknown'), 'error');
+      document.getElementById('bookResult').innerHTML = '<div class="result-msg result-err">❌ ' + (data.detail || 'Error') + '</div>';
+      toast('Error: ' + (data.detail || 'Unknown'), 'error');
     }
-  } catch (e) {
-    resultEl.innerHTML = '<div style="color:#f87171;">&#x274C; Network error: ' + e.message + '</div>';
-    toast('Network error', 'error');
+  } catch(e) {
+    toast('Network error: ' + e.message, 'error');
   }
-  btn.disabled = false;
-  btn.textContent = '\uD83D\uDD14 Reserve';
+
+  btn.disabled = false; btn.textContent = '🔔 Reserve';
 }
 
-async function pollQueue(msgId, bookingId) {
-  for (var i = 0; i < 30; i++) {
-    await new Promise(function(r) { setTimeout(r, 1000); });
+async function pollQueue(msgId, resourceId, domain) {
+  for (let i = 0; i < 30; i++) {
+    await new Promise(r => setTimeout(r, 1000));
     try {
-      var res = await fetch('/queue/' + msgId);
-      var data = await res.json();
-      if (data.status === 'confirmed') {
-        var b = myBookings.find(function(x) { return x.id === bookingId; });
-        if (b) { b.status = 'confirmed'; }
-        updateMyBookings();
-        updateResourceList();
-        toast('Queue booking confirmed!', 'success');
+      const res  = await fetch('/queue/' + msgId);
+      const data = await res.json();
+      if (data.status === 'confirmed' && data.booking_id) {
+        myBookings.unshift({ id: data.booking_id, resource_id: resourceId, domain, status: 'pending', hold_expires_at: null });
+        bookingCounts[resourceId] = (bookingCounts[resourceId] || 0) + 1;
+        renderResourceList();
+        renderMyBookings();
+        toast('Queued booking confirmed!', 'success');
+        return;
+      }
+      if (data.status && data.status.startsWith('failed')) {
+        toast('Queue booking failed: ' + data.status, 'error');
         return;
       }
     } catch(e) {}
   }
-  toast('Queue booking still processing...', 'info');
+  toast('Still processing — check dashboard', 'info');
 }
 
 async function commitBooking(id) {
+  const userId = document.getElementById('userId').value || 'anonymous';
   try {
-    var res = await fetch('/bookings/' + id + '/commit', {
-      method: 'POST',
-      headers: { 'X-User-Id': document.getElementById('userField').value || 'anonymous' }
-    });
-    var data = await res.json();
+    const res  = await fetch('/bookings/' + id + '/commit', { method: 'POST', headers: { 'X-User-Id': userId } });
+    const data = await res.json();
     if (res.ok) {
-      var b = myBookings.find(function(x) { return x.id === id; });
-      if (b) { b.status = 'confirmed'; b.hold_expires_at = data.hold_expires_at; }
-      updateMyBookings();
-      updateResourceList();
-      toast('Booking committed!', 'success');
+      const b = myBookings.find(x => x.id === id);
+      if (b) b.status = 'confirmed';
+      renderMyBookings();
+      toast('Booking confirmed!', 'success');
     } else {
       toast('Commit failed: ' + (data.detail || 'Error'), 'error');
     }
-  } catch(e) {
-    toast('Network error: ' + e.message, 'error');
-  }
+  } catch(e) { toast('Network error', 'error'); }
 }
 
 async function cancelBooking(id) {
+  const userId = document.getElementById('userId').value || 'anonymous';
   try {
-    var res = await fetch('/bookings/' + id + '/cancel', {
-      method: 'POST',
-      headers: { 'X-User-Id': document.getElementById('userField').value || 'anonymous' }
-    });
-    var data = await res.json();
+    const res  = await fetch('/bookings/' + id + '/cancel', { method: 'POST', headers: { 'X-User-Id': userId } });
+    const data = await res.json();
     if (res.ok) {
-      var b = myBookings.find(function(x) { return x.id === id; });
-      if (b) { b.status = 'cancelled'; }
-      updateMyBookings();
-      updateResourceList();
-      toast('Booking cancelled!', 'info');
+      const b = myBookings.find(x => x.id === id);
+      if (b) { b.status = 'cancelled'; bookingCounts[b.resource_id] = Math.max(0, (bookingCounts[b.resource_id] || 1) - 1); }
+      renderResourceList();
+      renderMyBookings();
+      toast('Booking cancelled', 'info');
     } else {
       toast('Cancel failed: ' + (data.detail || 'Error'), 'error');
     }
-  } catch(e) {
-    toast('Network error: ' + e.message, 'error');
-  }
+  } catch(e) { toast('Network error', 'error'); }
 }
 
-// Initial render
-updateResourceList();
+// ── Init ──────────────────────────────────────────────────────────────────
+onDomainChange();
 </script>
 </body>
 </html>

@@ -4,6 +4,9 @@ sqlalchemy
 alembic
 pydantic
 pyyaml
+google-genai
+aio-pika>=9.4
+redis>=5.0
 
 [dev]
 pytest

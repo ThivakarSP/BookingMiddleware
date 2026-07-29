@@ -14,7 +14,10 @@ dependencies = [
     "sqlalchemy",
     "alembic",
     "pydantic",
-    "pyyaml"
+    "pyyaml",
+    "google-genai",
+    "aio-pika>=9.4",
+    "redis>=5.0"
 ]
 
 [project.optional-dependencies]

@@ -91,7 +91,7 @@ for filepath in config_dir.glob("*.yaml"):
     ENGINES[config.domain_name] = BookingEngine(config)
 
 @app.post("/bookings")
-def reserve(booking: BookingRequest, request: Request, db: Session = Depends(get_db)):
+async def reserve(booking: BookingRequest, request: Request, db: Session = Depends(get_db)):
     user_id = request.headers.get('X-User-Id', 'anonymous')
     
     from src.fraud_scoring.pre_filter import evaluate_pre_filter
@@ -110,7 +110,7 @@ def reserve(booking: BookingRequest, request: Request, db: Session = Depends(get
         if e.status_code == 429:
             payload = booking.model_dump()
             payload['user_id'] = user_id
-            msg_id = queue_client_instance.enqueue(booking.domain, payload)
+            msg_id = await queue_client_instance.async_enqueue(booking.domain, payload)
             return JSONResponse(status_code=202, content={"status": "queued", "message_id": msg_id})
         raise
     
@@ -126,7 +126,7 @@ def reserve(booking: BookingRequest, request: Request, db: Session = Depends(get
             fpayload = booking.model_dump()
             fpayload['user_id'] = user_id
             fpayload['booking_id'] = str(new_booking.id)
-            queue_client_instance.enqueue('fraud_scoring', fpayload)
+            await queue_client_instance.async_enqueue('fraud_scoring', fpayload)
         else:
             fs = FraudScore(booking_id=new_booking.id, pre_filter_result="pass")
             db.add(fs)
@@ -179,20 +179,14 @@ def admin_stats(db: Session = Depends(get_db)):
 
 
 @app.get("/admin/rate-limits")
-def admin_rate_limits(db: Session = Depends(get_db)):
-    rows = db.query(RateLimitState).all()
-    return [
-        {
-            "id": str(r.id),
-            "scope": r.scope,
-            "scope_key": r.scope_key,
-            "current_limit": r.current_limit,
-            "current_usage": r.current_usage,
-            "window_start": r.window_start.isoformat() if r.window_start else None,
-            "updated_at": r.updated_at.isoformat() if r.updated_at else None,
-        }
-        for r in rows
-    ]
+def admin_rate_limits():
+    """Read current rate limit counters and adaptive limits from Redis."""
+    import redis as syncredis
+    import os
+    r = syncredis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379/0"), decode_responses=True)
+
+    counters = {k: r.get(k) for k in r.keys("rl:*")}
+    return {"rate_limits": counters}
 
 
 @app.get("/admin/fraud-scores")
@@ -267,7 +261,7 @@ if apps_dir.is_dir():
 
     @app.get("/")
     def root_redirect():
-        return RedirectResponse(url="/apps/admin-dashboard/")
+        return RedirectResponse(url="/apps/index.html")
 
 @app.get("/queue/{message_id}")
 def get_queue_status(message_id: str):
@@ -278,7 +272,6 @@ def get_queue_status(message_id: str):
 
 @app.post("/bookings/{booking_id}/commit", response_model=BookingResponse)
 def commit(booking_id: uuid.UUID, request: Request, db: Session = Depends(get_db)):
-    rate_limiter(request, db, domain=None)
     
     any_engine = next(iter(ENGINES.values()))
     
@@ -296,7 +289,6 @@ def commit(booking_id: uuid.UUID, request: Request, db: Session = Depends(get_db
 
 @app.post("/bookings/{booking_id}/cancel", response_model=BookingResponse)
 def cancel(booking_id: uuid.UUID, request: Request, db: Session = Depends(get_db)):
-    rate_limiter(request, db, domain=None)
     
     from src.engine import state_store
     booking = state_store.get_booking_for_update(db, booking_id)

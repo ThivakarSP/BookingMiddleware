@@ -43,7 +43,10 @@ class BookingEngine:
             
         if booking.status == 'pending':
             now = datetime.now(timezone.utc)
-            if booking.hold_expires_at and booking.hold_expires_at < now:
+            expires = booking.hold_expires_at
+            if expires and expires.tzinfo is None:
+                expires = expires.replace(tzinfo=timezone.utc)
+            if expires and expires < now:
                 booking.status = 'expired'
                 raise ValueError("Hold has expired")
             booking.status = 'confirmed'
