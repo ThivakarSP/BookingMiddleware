@@ -42,6 +42,20 @@ async def run_controller_loop(db_session_factory):
             if RATE_LIMIT_STRATEGY == "adaptive":
                 signals = signal_collector.collect_signals()
 
+                # Read queue depth directly via async Redis (avoids deadlock
+                # that would occur if we called queue_client_instance.get_total_depth()
+                # from inside this async loop)
+                known_queues = await r.smembers("mq:known_queues")
+                queue_depth = 0
+                for qname in known_queues:
+                    try:
+                        depth_val = await r.get(f"mq:depth:{qname}")
+                        if depth_val:
+                            queue_depth += int(depth_val)
+                    except Exception:
+                        pass
+                signals = signals.model_copy(update={"queue_depth": queue_depth})
+
                 # Enumerate all known limit keys in Redis
                 keys = await r.keys("rl:limit:*")
 

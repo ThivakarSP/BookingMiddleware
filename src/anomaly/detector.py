@@ -76,16 +76,17 @@ def detect_anomalies(domain: str, features: Dict[str, float]) -> List[Dict[str, 
     return alerts
 
 async def run_anomaly_detector(db_session_factory):
-    # Use naive UTC datetime to match SQLite server_default=func.now()
-    last_check_time = datetime.now(timezone.utc).replace(tzinfo=None)
-    
+    last_check_time = datetime.now(timezone.utc)
+
     while True:
         await asyncio.sleep(INTERVAL)
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
-        
+        now = datetime.now(timezone.utc)
+
         try:
             with db_session_factory() as db:
-                stmt = select(Booking).where(Booking.created_at >= last_check_time)
+                # Strip tzinfo for SQLite comparison (server_default=func.now() is naive)
+                last_naive = last_check_time.replace(tzinfo=None)
+                stmt = select(Booking).where(Booking.created_at >= last_naive)
                 bookings = db.scalars(stmt).all()
                 
                 by_domain = {}

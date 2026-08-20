@@ -34,7 +34,14 @@ with open("config/rate_limit_defaults.yaml") as f:
     RATE_LIMIT_CONFIG = yaml.safe_load(f)
 
 # Sync Redis client — rate limiter is called from sync FastAPI handlers
-_redis = redis.from_url(REDIS_URL, decode_responses=True)
+# Lazy init: created on first use so startup doesn't fail if Redis is briefly unavailable
+_redis: Optional[redis.Redis] = None
+
+def _get_redis() -> redis.Redis:
+    global _redis
+    if _redis is None:
+        _redis = redis.from_url(REDIS_URL, decode_responses=True)
+    return _redis
 
 
 def _get_effective_limit(scope: str, scope_key: str, default_limit: int) -> int:
@@ -43,7 +50,7 @@ def _get_effective_limit(scope: str, scope_key: str, default_limit: int) -> int:
     into Redis.  Fall back to the YAML default if the key doesn't exist yet.
     """
     if RATE_LIMIT_STRATEGY == "adaptive" and scope in ("global", "per_domain"):
-        stored = _redis.get(f"rl:limit:{scope}:{scope_key}")
+        stored = _get_redis().get(f"rl:limit:{scope}:{scope_key}")
         if stored is not None:
             return int(stored)
     return default_limit
@@ -61,15 +68,13 @@ def enforce_rate_limit(session: Session, scope: str, scope_key: str,
     effective_limit = _get_effective_limit(scope, scope_key, limit)
     redis_key = f"rl:{scope}:{scope_key}"
 
-    pipe = _redis.pipeline()
+    pipe = _get_redis().pipeline()
     pipe.incr(redis_key)
     pipe.ttl(redis_key)
     count, ttl = pipe.execute()
 
-    # Set TTL only on the first increment (ttl == -1 means key exists but no TTL,
-    # ttl == -2 means key didn't exist before INCR)
     if ttl < 0:
-        _redis.expire(redis_key, window_secs)
+        _get_redis().expire(redis_key, window_secs)
 
     if count > effective_limit:
         raise HTTPException(

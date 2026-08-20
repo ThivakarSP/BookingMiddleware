@@ -3,18 +3,17 @@ import time
 import asyncio
 from typing import List, Dict, Any
 from datetime import datetime, timezone
+from contextlib import asynccontextmanager
+from pathlib import Path
+
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
-from contextlib import asynccontextmanager
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import sessionmaker, Session
-from pathlib import Path
 
-from src.data.models import (
-    Base, Booking, RateLimitState, FraudScore, AnomalyAlert
-)
+from src.data.models import Base, Booking, RateLimitState, FraudScore, AnomalyAlert
 from src.engine.config_loader import load_domain_config
 from src.engine.booking_engine import BookingEngine
 from src.gateway.request_schema import BookingRequest, BookingResponse
@@ -23,6 +22,11 @@ from src.concurrency_controller.signal_collector import accumulator
 from src.concurrency_controller.controller import run_controller_loop
 from src.data.queue_client import queue_client_instance
 from src.workers.booking_worker import run_queue_worker
+
+# DB Setup
+engine = create_engine("sqlite:///booking.db", connect_args={"check_same_thread": False})
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
 
 class MetricsMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
@@ -38,12 +42,6 @@ class MetricsMiddleware(BaseHTTPMiddleware):
             accumulator.record_request(latency_ms, is_error)
         return response
 
-from sqlalchemy import event
-
-# DB Setup
-engine = create_engine("sqlite:///booking.db", connect_args={"check_same_thread": False})
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-
 @event.listens_for(engine, "connect")
 def set_sqlite_pragma(dbapi_connection, connection_record):
     cursor = dbapi_connection.cursor()
@@ -53,12 +51,12 @@ def set_sqlite_pragma(dbapi_connection, connection_record):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    Base.metadata.create_all(bind=engine)
+
     controller_task = asyncio.create_task(run_controller_loop(SessionLocal))
-    
+
     WORKER_COUNT = 2
-    worker_tasks = []
-    for i in range(WORKER_COUNT):
-        worker_tasks.append(asyncio.create_task(run_queue_worker(SessionLocal, ENGINES, i)))
+    worker_tasks = [asyncio.create_task(run_queue_worker(SessionLocal, ENGINES, i)) for i in range(WORKER_COUNT)]
         
     from src.workers.fraud_worker import run_fraud_worker
     fraud_worker_task = asyncio.create_task(run_fraud_worker(SessionLocal, ENGINES))
@@ -93,35 +91,42 @@ for filepath in config_dir.glob("*.yaml"):
 @app.post("/bookings")
 async def reserve(booking: BookingRequest, request: Request, db: Session = Depends(get_db)):
     user_id = request.headers.get('X-User-Id', 'anonymous')
-    
+
+    # 1. Domain check first — before burning rate limit slots
+    if booking.domain not in ENGINES:
+        raise HTTPException(status_code=400, detail="Unknown domain")
+
+    # 2. Fraud pre-filter (sync, fast — no network calls)
     from src.fraud_scoring.pre_filter import evaluate_pre_filter
     from src.data.models import FraudScore
     pre_filter_result = evaluate_pre_filter(user_id, booking.extra_data)
-    
+
     if pre_filter_result == 'block':
         fs = FraudScore(booking_id=None, pre_filter_result="block")
         db.add(fs)
         db.commit()
         raise HTTPException(status_code=403, detail="Fraud filter block")
-    
+
+    # 3. Rate limiting (sync Redis call — run in thread to avoid blocking event loop)
     try:
-        rate_limiter(request, db, domain=booking.domain)
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(
+            None, lambda: rate_limiter(request, db, domain=booking.domain)
+        )
     except HTTPException as e:
         if e.status_code == 429:
             payload = booking.model_dump()
             payload['user_id'] = user_id
+            payload['pre_filter_result'] = pre_filter_result
             msg_id = await queue_client_instance.async_enqueue(booking.domain, payload)
             return JSONResponse(status_code=202, content={"status": "queued", "message_id": msg_id})
         raise
-    
-    if booking.domain not in ENGINES:
-        raise HTTPException(status_code=400, detail="Unknown domain")
-        
-    engine = ENGINES[booking.domain]
-    
+
+    # 4. Reserve booking
+    domain_engine = ENGINES[booking.domain]
     try:
-        new_booking = engine.reserve(db, booking.resource_id, user_id, booking.extra_data)
-        
+        new_booking = domain_engine.reserve(db, booking.resource_id, user_id, booking.extra_data)
+
         if pre_filter_result == 'flag':
             fpayload = booking.model_dump()
             fpayload['user_id'] = user_id
@@ -130,7 +135,7 @@ async def reserve(booking: BookingRequest, request: Request, db: Session = Depen
         else:
             fs = FraudScore(booking_id=new_booking.id, pre_filter_result="pass")
             db.add(fs)
-            
+
         db.commit()
         return BookingResponse(
             booking_id=new_booking.id,
@@ -270,13 +275,44 @@ def get_queue_status(message_id: str):
         raise HTTPException(status_code=404, detail="Message not found")
     return status
 
+@app.get("/bookings/{booking_id}")
+def get_booking(booking_id: uuid.UUID, db: Session = Depends(get_db)):
+    """Get current status of a booking (for frontend polling)."""
+    from src.data.models import ensure_tzaware
+    booking = db.query(Booking).filter(Booking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    
+    now = datetime.now(timezone.utc)
+    expires = ensure_tzaware(booking.hold_expires_at)
+    
+    # Auto-expire if hold has passed
+    if booking.status == 'pending' and expires and expires <= now:
+        booking.status = 'expired'
+        db.commit()
+    
+    return BookingResponse(
+        booking_id=booking.id,
+        status=booking.status,
+        hold_expires_at=booking.hold_expires_at
+    )
+
 @app.post("/bookings/{booking_id}/commit", response_model=BookingResponse)
 def commit(booking_id: uuid.UUID, request: Request, db: Session = Depends(get_db)):
-    
-    any_engine = next(iter(ENGINES.values()))
-    
+    from src.engine import state_store
+    booking = state_store.get_booking_for_update(db, booking_id)
+    if not booking:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Booking not found")
+
+    domain_engine = ENGINES.get(booking.domain)
+    if not domain_engine:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Unknown domain on booking")
+
     try:
-        confirmed = any_engine.commit(db, booking_id)
+        # Pass the already-fetched booking to avoid double-fetch
+        confirmed = domain_engine.commit(db, booking_id, booking=booking)
         db.commit()
         return BookingResponse(
             booking_id=confirmed.id,
@@ -302,7 +338,8 @@ def cancel(booking_id: uuid.UUID, request: Request, db: Session = Depends(get_db
         raise HTTPException(status_code=400, detail="Unknown domain on booking")
         
     try:
-        cancelled = domain_engine.cancel(db, booking_id)
+        # Pass the already-fetched booking to avoid double-fetch
+        cancelled = domain_engine.cancel(db, booking_id, booking=booking)
         db.commit()
         return BookingResponse(
             booking_id=cancelled.id,

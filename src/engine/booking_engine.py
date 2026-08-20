@@ -1,10 +1,19 @@
 import re
 from datetime import datetime, timedelta, timezone
 import uuid
+from typing import Optional
 from sqlalchemy.orm import Session
 from src.engine.domain_adapter import DomainConfig
 from src.engine import state_store
 from src.data.models import Booking
+
+def _ensure_tz(dt: Optional[datetime]) -> Optional[datetime]:
+    """Ensure datetime is timezone-aware UTC."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
 
 class BookingEngine:
     def __init__(self, config: DomainConfig):
@@ -36,17 +45,20 @@ class BookingEngine:
             
         return new_booking
 
-    def commit(self, session: Session, booking_id: uuid.UUID) -> Booking:
-        booking = state_store.get_booking_for_update(session, booking_id)
+    def commit(self, session: Session, booking_id: uuid.UUID, booking: Optional[Booking] = None) -> Booking:
+        """
+        Commit a booking. If `booking` is provided, use it directly
+        (avoiding a second DB fetch). Otherwise fetch it.
+        """
+        if booking is None:
+            booking = state_store.get_booking_for_update(session, booking_id)
         if not booking:
             raise ValueError("Booking not found")
             
         if booking.status == 'pending':
             now = datetime.now(timezone.utc)
-            expires = booking.hold_expires_at
-            if expires and expires.tzinfo is None:
-                expires = expires.replace(tzinfo=timezone.utc)
-            if expires and expires < now:
+            expires = _ensure_tz(booking.hold_expires_at)
+            if expires and expires <= now:
                 booking.status = 'expired'
                 raise ValueError("Hold has expired")
             booking.status = 'confirmed'
@@ -54,8 +66,12 @@ class BookingEngine:
             raise ValueError(f"Cannot commit booking in status {booking.status}")
         return booking
 
-    def cancel(self, session: Session, booking_id: uuid.UUID) -> Booking:
-        booking = state_store.get_booking_for_update(session, booking_id)
+    def cancel(self, session: Session, booking_id: uuid.UUID, booking: Optional[Booking] = None) -> Booking:
+        """
+        Cancel a booking. If `booking` is provided, use it directly.
+        """
+        if booking is None:
+            booking = state_store.get_booking_for_update(session, booking_id)
         if not booking:
             raise ValueError("Booking not found")
             

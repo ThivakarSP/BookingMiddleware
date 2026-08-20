@@ -14,15 +14,13 @@ STEPS = [(2, 10), (2, 50), (2, 100)] # (duration_sec, rps)
 def reset_state():
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
-    queue_client_instance._queues.clear()
     queue_client_instance._in_flight.clear()
     accumulator.extract_and_reset()
 
 def run_strategy(strategy: str):
-    os.environ['RATE_LIMIT_STRATEGY'] = strategy
     import src.gateway.middleware as mw
-    mw.RATE_LIMIT_STRATEGY = strategy
     import src.concurrency_controller.controller as cc
+    mw.RATE_LIMIT_STRATEGY = strategy
     cc.RATE_LIMIT_STRATEGY = strategy
     
     reset_state()
@@ -41,8 +39,8 @@ def run_strategy(strategy: str):
             def send_req(_):
                 try:
                     client.post("/bookings", json={"domain": "seat_booking", "resource_id": "L-101"}, headers={"X-User-Id": "eval_user"})
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"Request error: {e}")
                 
             with ThreadPoolExecutor(max_workers=min(rps, 50)) as pool:
                 pool.map(send_req, range(req_count))

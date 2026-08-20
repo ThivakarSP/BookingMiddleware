@@ -50,13 +50,13 @@ def collect_signals() -> SystemSignals:
         p99_lat = latencies[min(idx, len(latencies) - 1)]
         error_rate = (errors / total) * 100.0
 
-    # Queue depth now comes from RabbitMQ via the queue client
-    from src.data.queue_client import queue_client_instance
-    queue_depth = queue_client_instance.get_total_depth()
-
+    # get_total_depth() uses _run() which calls run_coroutine_threadsafe —
+    # safe to call from sync context but NOT from inside the async controller loop.
+    # The controller loop calls collect_signals() so we must NOT call get_total_depth() here.
+    # Queue depth is read directly by the controller via its own async Redis connection.
     return SystemSignals(
         p99_latency_ms=p99_lat,
-        queue_depth=queue_depth,
-        worker_utilization_percent=50.0,   # mocked — same as before
+        queue_depth=0,
+        worker_utilization_percent=50.0,
         error_rate_percent=error_rate,
     )

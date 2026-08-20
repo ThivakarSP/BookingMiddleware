@@ -1,11 +1,19 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 from sqlalchemy import String, Integer, Float, DateTime, JSON, ForeignKey, Uuid, UniqueConstraint
-from sqlalchemy.orm import declarative_base, Mapped, mapped_column, relationship
+from sqlalchemy.orm import declarative_base, Mapped, mapped_column, relationship, validates
 from sqlalchemy.sql import func
 
 Base = declarative_base()
+
+def ensure_tzaware(dt: Optional[datetime]) -> Optional[datetime]:
+    """Ensure a datetime is timezone-aware (UTC). If naive, assume UTC."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
 
 class Booking(Base):
     __tablename__ = 'bookings'
@@ -19,6 +27,11 @@ class Booking(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     extra_data: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+
+    @validates('hold_expires_at', 'created_at', 'updated_at')
+    def validate_datetime(self, key, value):
+        """Automatically fix naive datetimes on read from DB."""
+        return ensure_tzaware(value)
 
 class RateLimitState(Base):
     __tablename__ = 'rate_limit_states'

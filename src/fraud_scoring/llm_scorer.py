@@ -38,6 +38,7 @@ class GeminiFraudScorer:
             config=types.GenerateContentConfig(
                 temperature=0.0,
                 response_mime_type="application/json",
+                max_output_tokens=256,
             ),
         )
         

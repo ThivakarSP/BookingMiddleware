@@ -276,6 +276,29 @@ function startCountdowns() {
   }, 1000);
 }
 
+// Periodically refresh booking statuses from server every 5s
+let statusRefreshInterval = null;
+function startStatusRefresh() {
+  if (statusRefreshInterval) clearInterval(statusRefreshInterval);
+  statusRefreshInterval = setInterval(async () => {
+    const pending = myBookings.filter(b => b.status === 'pending' && b.id);
+    for (const b of pending) {
+      try {
+        const res = await fetch('/bookings/' + b.id);
+        if (res.ok) {
+          const data = await res.json();
+          const oldStatus = b.status;
+          b.status = data.status;
+          b.hold_expires_at = data.hold_expires_at;
+          if (oldStatus !== data.status) {
+            renderMyBookings();
+          }
+        }
+      } catch(e) {}
+    }
+  }, 5000);
+}
+
 // ── API calls ─────────────────────────────────────────────────────────────
 async function makeBooking() {
   const domain     = currentDomain();
@@ -336,7 +359,14 @@ async function pollQueue(msgId, resourceId, domain) {
       const res  = await fetch('/queue/' + msgId);
       const data = await res.json();
       if (data.status === 'confirmed' && data.booking_id) {
-        myBookings.unshift({ id: data.booking_id, resource_id: resourceId, domain, status: 'pending', hold_expires_at: null });
+        // Fetch the actual booking to get hold_expires_at
+        const bookingRes = await fetch('/bookings/' + data.booking_id);
+        if (bookingRes.ok) {
+          const bookingData = await bookingRes.json();
+          myBookings.unshift({ id: bookingData.booking_id, resource_id: resourceId, domain, status: bookingData.status, hold_expires_at: bookingData.hold_expires_at });
+        } else {
+          myBookings.unshift({ id: data.booking_id, resource_id: resourceId, domain, status: 'pending', hold_expires_at: null });
+        }
         bookingCounts[resourceId] = (bookingCounts[resourceId] || 0) + 1;
         renderResourceList();
         renderMyBookings();
@@ -387,6 +417,7 @@ async function cancelBooking(id) {
 
 // ── Init ──────────────────────────────────────────────────────────────────
 onDomainChange();
+startStatusRefresh();
 </script>
 </body>
 </html>

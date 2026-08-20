@@ -1,9 +1,9 @@
 from datetime import datetime, timezone
 import uuid
 from typing import Optional
-from sqlalchemy import select, and_, or_
+from sqlalchemy import select, and_, or_, func
 from sqlalchemy.orm import Session
-from src.data.models import Booking
+from src.data.models import Booking, ensure_tzaware
 
 def create_booking_atomic(session: Session, new_booking: Booking, max_allowed: int) -> bool:
     """
@@ -36,9 +36,15 @@ def create_booking_atomic(session: Session, new_booking: Booking, max_allowed: i
     return True
 
 def get_booking_for_update(session: Session, booking_id: uuid.UUID) -> Optional[Booking]:
-    return session.scalars(
+    booking = session.scalars(
         select(Booking).where(Booking.id == booking_id).with_for_update()
     ).first()
+    # Ensure tz-aware datetimes on fetched booking
+    if booking:
+        booking.hold_expires_at = ensure_tzaware(booking.hold_expires_at)
+        booking.created_at = ensure_tzaware(booking.created_at)
+        booking.updated_at = ensure_tzaware(booking.updated_at)
+    return booking
 
 def get_active_bookings_count(session: Session, domain: str, resource_id: str) -> int:
     now = datetime.now(timezone.utc)

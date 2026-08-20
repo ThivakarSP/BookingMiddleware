@@ -27,10 +27,15 @@ async def run_fraud_worker(db_session_factory, engines_map: Dict[str, BookingEng
         payload    = msg.payload
         message_id = msg.message_id
 
-        booking_id = payload['booking_id']
-        domain     = payload['domain']
-        user_id    = payload['user_id']
-        extra_data = payload.get('extra_data', {})
+        booking_id = payload.get('booking_id', '')
+        domain     = payload.get('domain', '')
+        user_id    = payload.get('user_id', 'anonymous')
+        extra_data = payload.get('extra_data') or {}
+
+        if not booking_id or not domain:
+            print(f"Fraud worker: malformed message {message_id}, missing booking_id or domain")
+            await queue_client_instance.async_ack(message_id)
+            continue
 
         try:
             score, factors = await scorer_instance.evaluate_fraud_risk(domain, user_id, extra_data)
@@ -56,7 +61,8 @@ async def run_fraud_worker(db_session_factory, engines_map: Dict[str, BookingEng
 
             await queue_client_instance.async_ack(message_id)
 
-        except (SQLAlchemyError, Exception):
+        except Exception as e:
+            print(f"Fraud worker error for {message_id}: {e}")
             if msg.retry_count >= MAX_RETRIES:
                 await queue_client_instance.async_ack(message_id)
             else:

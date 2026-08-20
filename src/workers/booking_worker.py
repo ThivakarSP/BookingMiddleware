@@ -23,24 +23,18 @@ async def run_queue_worker(db_session_factory, engines_map: Dict[str, BookingEng
             # Pace worker at ~10 req/s
             await asyncio.sleep(0.1)
 
-            from src.fraud_scoring.pre_filter import evaluate_pre_filter
             from src.data.models import FraudScore
 
-            pre_filter_result = evaluate_pre_filter(payload['user_id'], payload.get('extra_data', {}))
-
-            if pre_filter_result == 'block':
-                with db_session_factory() as db:
-                    db.add(FraudScore(booking_id=None, pre_filter_result="block"))
-                    db.commit()
-                await queue_client_instance.async_set_status(message_id, "failed: fraud rejected")
-                await queue_client_instance.async_ack(message_id)
-                continue
+            # pre_filter was already run in the API before queuing.
+            # Read the result from the payload instead of re-running it,
+            # which would double-count velocity and wrongly block users.
+            pre_filter_result = payload.get('pre_filter_result', 'pass')
 
             try:
                 with db_session_factory() as db:
-                    resource_id = payload['resource_id']
-                    user_id     = payload['user_id']
-                    extra_data  = payload.get('extra_data', None)
+                    resource_id = payload.get('resource_id', '')
+                    user_id     = payload.get('user_id', 'anonymous')
+                    extra_data  = payload.get('extra_data') or {}
 
                     booking = engine.reserve(db, resource_id, user_id, extra_data)
 

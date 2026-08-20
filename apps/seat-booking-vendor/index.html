@@ -314,6 +314,34 @@ function startCountdowns() {
   }, 1000);
 }
 
+// Periodically refresh booking statuses from server every 5s
+let statusRefreshInterval = null;
+function startStatusRefresh() {
+  if (statusRefreshInterval) clearInterval(statusRefreshInterval);
+  statusRefreshInterval = setInterval(async () => {
+    // Refresh only pending bookings
+    const pending = myBookings.filter(b => b.status === 'pending' && b.id);
+    for (const b of pending) {
+      try {
+        const res = await fetch('/bookings/' + b.id);
+        if (res.ok) {
+          const data = await res.json();
+          const oldStatus = b.status;
+          b.status = data.status;
+          b.hold_expires_at = data.hold_expires_at;
+          if (seatStates[b.resource_id]) {
+            seatStates[b.resource_id].status = data.status;
+          }
+          if (oldStatus !== data.status) {
+            renderSeatMap();
+            renderMyBookings();
+          }
+        }
+      } catch(e) {}
+    }
+  }, 5000);
+}
+
 // ── API calls ─────────────────────────────────────────────────────────────
 function getResourceId() {
   if (currentDomain() === 'slot_booking') {
@@ -382,8 +410,16 @@ async function pollQueue(msgId, resourceId, domain, userId) {
       const res  = await fetch('/queue/' + msgId);
       const data = await res.json();
       if (data.status === 'confirmed' && data.booking_id) {
-        myBookings.unshift({ id: data.booking_id, resource_id: resourceId, domain, status: 'pending', hold_expires_at: null });
-        seatStates[resourceId] = { status: 'pending', bookingId: data.booking_id };
+        // Fetch the actual booking to get hold_expires_at
+        const bookingRes = await fetch('/bookings/' + data.booking_id);
+        if (bookingRes.ok) {
+          const bookingData = await bookingRes.json();
+          myBookings.unshift({ id: bookingData.booking_id, resource_id: resourceId, domain, status: bookingData.status, hold_expires_at: bookingData.hold_expires_at });
+          seatStates[resourceId] = { status: bookingData.status, bookingId: bookingData.booking_id };
+        } else {
+          myBookings.unshift({ id: data.booking_id, resource_id: resourceId, domain, status: 'pending', hold_expires_at: null });
+          seatStates[resourceId] = { status: 'pending', bookingId: data.booking_id };
+        }
         renderSeatMap();
         renderMyBookings();
         toast('Queued booking confirmed!', 'success');
@@ -435,6 +471,7 @@ async function cancelBooking(id) {
 // ── Init ──────────────────────────────────────────────────────────────────
 onDomainChange();
 renderSeatMap();
+startStatusRefresh();
 </script>
 </body>
 </html>

@@ -52,23 +52,20 @@ class QueueClient:
 
     def __init__(self):
         self._connection: Optional[aio_pika.abc.AbstractRobustConnection] = None
+        self._shared_channel: Optional[aio_pika.abc.AbstractChannel]     = None
         self._in_flight:  Dict[str, QueueMessage]                         = {}
 
-        # Sync Redis — for get_status / get_depth called from sync code
         self._redis_sync  = redis.from_url(REDIS_URL, decode_responses=True)
-        # Async Redis — for status writes inside async methods
         self._redis_async: Optional[aioredis.Redis] = None
-
-    # ------------------------------------------------------------------ #
-    #  Internal helpers                                                    #
-    # ------------------------------------------------------------------ #
 
     async def _get_channel(self) -> aio_pika.abc.AbstractChannel:
         if self._connection is None or self._connection.is_closed:
             self._connection = await aio_pika.connect_robust(RABBITMQ_URL)
-        ch = await self._connection.channel()
-        await ch.set_qos(prefetch_count=1)
-        return ch
+            self._shared_channel = None
+        if self._shared_channel is None or self._shared_channel.is_closed:
+            self._shared_channel = await self._connection.channel()
+            await self._shared_channel.set_qos(prefetch_count=1)
+        return self._shared_channel
 
     async def _aredis(self) -> aioredis.Redis:
         if self._redis_async is None:
@@ -95,11 +92,13 @@ class QueueClient:
         Schedule a coroutine on the running event loop from sync code.
         Works whether called from a FastAPI sync route or a thread.
         """
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
+        try:
+            loop = asyncio.get_running_loop()
             future: Future = asyncio.run_coroutine_threadsafe(coro, loop)
             return future.result()
-        return loop.run_until_complete(coro)
+        except RuntimeError:
+            # No running loop — create one
+            return asyncio.run(coro)
 
     # ------------------------------------------------------------------ #
     #  Async-native API (used directly by async workers)                  #
