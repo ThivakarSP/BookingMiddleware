@@ -4,7 +4,7 @@ import yaml
 import os
 from typing import Dict, List, Any
 from datetime import datetime, timezone
-from sqlalchemy import select
+from sqlalchemy import select, and_
 from sqlalchemy.orm import Session
 from src.data.models import Booking, AnomalyAlert
 from src.anomaly.feature_extractor import extract_features
@@ -75,6 +75,42 @@ def detect_anomalies(domain: str, features: Dict[str, float]) -> List[Dict[str, 
             
     return alerts
 
+def _sweep_expired_bookings(db_session_factory):
+    """
+    Background sweeper: marks all pending bookings whose hold has expired
+    as 'expired' in the DB. Uses naive UTC for comparison because SQLite
+    stores datetimes as naive strings (no timezone info).
+    """
+    try:
+        db = db_session_factory()
+        try:
+            # SQLite stores hold_expires_at as naive UTC string — compare naive
+            now_naive = datetime.utcnow()
+            from sqlalchemy import update as sa_update
+            from src.data.models import Booking as BookingModel
+            stmt = (
+                sa_update(BookingModel)
+                .where(
+                    and_(
+                        BookingModel.status == 'pending',
+                        BookingModel.hold_expires_at <= now_naive
+                    )
+                )
+                .values(status='expired')
+                .execution_options(synchronize_session='fetch')
+            )
+            result = db.execute(stmt)
+            if result.rowcount:
+                db.commit()
+                print(f"Expiry sweeper: marked {result.rowcount} booking(s) as expired")
+            else:
+                db.rollback()
+        finally:
+            db.close()
+    except Exception as e:
+        print(f"Expiry sweeper error: {e}")
+
+
 async def run_anomaly_detector(db_session_factory):
     last_check_time = datetime.now(timezone.utc)
 
@@ -82,8 +118,12 @@ async def run_anomaly_detector(db_session_factory):
         await asyncio.sleep(INTERVAL)
         now = datetime.now(timezone.utc)
 
+        # Sweep expired holds every cycle
+        _sweep_expired_bookings(db_session_factory)
+
         try:
-            with db_session_factory() as db:
+            db = db_session_factory()
+            try:
                 # Strip tzinfo for SQLite comparison (server_default=func.now() is naive)
                 last_naive = last_check_time.replace(tzinfo=None)
                 stmt = select(Booking).where(Booking.created_at >= last_naive)
@@ -115,5 +155,7 @@ async def run_anomaly_detector(db_session_factory):
                     
                 db.commit()
                 last_check_time = now
+            finally:
+                db.close()
         except Exception as e:
             print(f"Anomaly detector error: {e}")

@@ -1,23 +1,22 @@
 import uuid
 import time
 import asyncio
-from typing import List, Dict, Any
-from datetime import datetime, timezone
+from datetime import datetime
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
-from sqlalchemy import create_engine, event, func, select
+from sqlalchemy import create_engine, event, func
 from sqlalchemy.orm import sessionmaker, Session
 
-from src.data.models import Base, Booking, RateLimitState, FraudScore, AnomalyAlert
+from src.data.models import Base, Booking, FraudScore, AnomalyAlert
 from src.engine.config_loader import load_domain_config
 from src.engine.booking_engine import BookingEngine
 from src.gateway.request_schema import BookingRequest, BookingResponse
-from src.gateway.middleware import rate_limiter
+from src.gateway.middleware import rate_limiter, _get_redis
 from src.concurrency_controller.signal_collector import accumulator
 from src.concurrency_controller.controller import run_controller_loop
 from src.data.queue_client import queue_client_instance
@@ -98,7 +97,6 @@ async def reserve(booking: BookingRequest, request: Request, db: Session = Depen
 
     # 2. Fraud pre-filter (sync, fast — no network calls)
     from src.fraud_scoring.pre_filter import evaluate_pre_filter
-    from src.data.models import FraudScore
     pre_filter_result = evaluate_pre_filter(user_id, booking.extra_data)
 
     if pre_filter_result == 'block':
@@ -153,16 +151,16 @@ async def reserve(booking: BookingRequest, request: Request, db: Session = Depen
 @app.get("/admin/stats")
 def admin_stats(db: Session = Depends(get_db)):
     """Aggregated booking stats per domain + system-wide counts."""
-    now = datetime.now(timezone.utc)
+    # SQLite stores datetimes as naive strings — compare naive UTC
+    now_naive = datetime.utcnow()
 
-    # Per-domain breakdown
     domains = list(ENGINES.keys())
     per_domain = {}
     for d in domains:
         total = db.query(func.count(Booking.id)).filter(Booking.domain == d).scalar() or 0
         pending = db.query(func.count(Booking.id)).filter(
             Booking.domain == d, Booking.status == 'pending',
-            Booking.hold_expires_at > now
+            Booking.hold_expires_at > now_naive
         ).scalar() or 0
         confirmed = db.query(func.count(Booking.id)).filter(
             Booking.domain == d, Booking.status == 'confirmed'
@@ -186,10 +184,7 @@ def admin_stats(db: Session = Depends(get_db)):
 @app.get("/admin/rate-limits")
 def admin_rate_limits():
     """Read current rate limit counters and adaptive limits from Redis."""
-    import redis as syncredis
-    import os
-    r = syncredis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379/0"), decode_responses=True)
-
+    r = _get_redis()
     counters = {k: r.get(k) for k in r.keys("rl:*")}
     return {"rate_limits": counters}
 
@@ -259,9 +254,6 @@ def admin_bookings(db: Session = Depends(get_db)):
 # ──────────────────────────────────────────
 apps_dir = Path(__file__).resolve().parent.parent.parent / "apps"
 if apps_dir.is_dir():
-    from fastapi.responses import RedirectResponse
-    from starlette.staticfiles import StaticFiles as SM
-
     app.mount("/apps", StaticFiles(directory=str(apps_dir), html=True), name="apps")
 
     @app.get("/")
@@ -278,19 +270,9 @@ def get_queue_status(message_id: str):
 @app.get("/bookings/{booking_id}")
 def get_booking(booking_id: uuid.UUID, db: Session = Depends(get_db)):
     """Get current status of a booking (for frontend polling)."""
-    from src.data.models import ensure_tzaware
     booking = db.query(Booking).filter(Booking.id == booking_id).first()
     if not booking:
         raise HTTPException(status_code=404, detail="Booking not found")
-    
-    now = datetime.now(timezone.utc)
-    expires = ensure_tzaware(booking.hold_expires_at)
-    
-    # Auto-expire if hold has passed
-    if booking.status == 'pending' and expires and expires <= now:
-        booking.status = 'expired'
-        db.commit()
-    
     return BookingResponse(
         booking_id=booking.id,
         status=booking.status,

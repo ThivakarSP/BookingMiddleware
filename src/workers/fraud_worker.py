@@ -40,7 +40,8 @@ async def run_fraud_worker(db_session_factory, engines_map: Dict[str, BookingEng
         try:
             score, factors = await scorer_instance.evaluate_fraud_risk(domain, user_id, extra_data)
 
-            with db_session_factory() as db:
+            db = db_session_factory()
+            try:
                 fs = FraudScore(
                     booking_id=uuid.UUID(booking_id),
                     pre_filter_result="flag",
@@ -58,12 +59,20 @@ async def run_fraud_worker(db_session_factory, engines_map: Dict[str, BookingEng
                             pass
 
                 db.commit()
+            finally:
+                db.close()
 
             await queue_client_instance.async_ack(message_id)
 
         except Exception as e:
-            print(f"Fraud worker error for {message_id}: {e}")
-            if msg.retry_count >= MAX_RETRIES:
+            err_str = str(e)
+            if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+                # Quota error — requeue without burning retry_count
+                print(f"Fraud worker: LLM quota hit for {message_id}, requeueing")
+                await queue_client_instance.async_requeue_no_retry("fraud_scoring", message_id)
+            elif msg.retry_count >= MAX_RETRIES:
+                print(f"Fraud worker: max retries for {message_id}, dropping")
                 await queue_client_instance.async_ack(message_id)
             else:
+                print(f"Fraud worker error for {message_id}: {e}")
                 await queue_client_instance.async_nack_and_requeue("fraud_scoring", message_id)

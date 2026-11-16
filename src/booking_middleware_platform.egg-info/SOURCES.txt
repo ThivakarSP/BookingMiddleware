@@ -2,9 +2,6 @@ README.md
 pyproject.toml
 src/anomaly/detector.py
 src/anomaly/feature_extractor.py
-src/anomaly_detector/alerts.py
-src/anomaly_detector/detector.py
-src/anomaly_detector/feature_extractor.py
 src/booking_middleware_platform.egg-info/PKG-INFO
 src/booking_middleware_platform.egg-info/SOURCES.txt
 src/booking_middleware_platform.egg-info/dependency_links.txt
@@ -22,7 +19,6 @@ src/engine/booking_engine.py
 src/engine/config_loader.py
 src/engine/domain_adapter.py
 src/engine/state_store.py
-src/fraud_scoring/async_queue_worker.py
 src/fraud_scoring/llm_scorer.py
 src/fraud_scoring/pre_filter.py
 src/gateway/api.py

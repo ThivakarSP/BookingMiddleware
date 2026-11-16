@@ -1,5 +1,4 @@
 anomaly
-anomaly_detector
 concurrency_controller
 data
 engine

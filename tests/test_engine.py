@@ -46,10 +46,10 @@ def test_engine_generic(session, domain_name, valid_res1, valid_res2, eff_capaci
     booking1 = engine.commit(session, booking1.id)
     assert booking1.status == 'confirmed'
     
-    # 4. Fill capacity
+    # 4. Fill remaining capacity (booking1 already confirmed occupies 1 slot)
     bookings = []
     for i in range(1, eff_capacity):
-        b = engine.reserve(session, valid_res1, f"user_{i}")
+        b = engine.reserve(session, valid_res1, f"fill_user_{i}")
         bookings.append(b)
         
     # 5. Over capacity check

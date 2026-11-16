@@ -1,41 +1,41 @@
 request_id,domain,user_id,resource_id,extra_data_json,fraud_type,is_fraud
-req_c_0,seat_booking,normal_user_0,L-100,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
-req_c_1,seat_booking,normal_user_1,L-101,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
-req_c_2,seat_booking,normal_user_2,L-102,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
-req_c_3,seat_booking,normal_user_3,L-103,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
-req_c_4,seat_booking,normal_user_4,L-104,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
-req_c_5,seat_booking,normal_user_5,L-105,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
-req_c_6,seat_booking,normal_user_6,L-106,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
-req_c_7,seat_booking,normal_user_7,L-107,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
-req_c_8,seat_booking,normal_user_8,L-108,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
-req_c_9,seat_booking,normal_user_9,L-109,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
-req_c_10,seat_booking,normal_user_10,L-110,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
-req_c_11,seat_booking,normal_user_11,L-111,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
-req_c_12,seat_booking,normal_user_12,L-112,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
-req_c_13,seat_booking,normal_user_13,L-113,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
-req_c_14,seat_booking,normal_user_14,L-114,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
-req_c_15,seat_booking,normal_user_15,L-115,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
-req_c_16,seat_booking,normal_user_16,L-116,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
-req_c_17,seat_booking,normal_user_17,L-117,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
-req_c_18,seat_booking,normal_user_18,L-118,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
-req_c_19,seat_booking,normal_user_19,L-119,"{""travel_time_mins"": 30, ""distance_km"": 10, ""is_suspicious"": false}",clean,0
+req_c_0,seat_booking,normal_user_0,L-100,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
+req_c_1,seat_booking,normal_user_1,L-101,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
+req_c_2,seat_booking,normal_user_2,L-102,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
+req_c_3,seat_booking,normal_user_3,L-103,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
+req_c_4,seat_booking,normal_user_4,L-104,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
+req_c_5,seat_booking,normal_user_5,L-105,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
+req_c_6,seat_booking,normal_user_6,L-106,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
+req_c_7,seat_booking,normal_user_7,L-107,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
+req_c_8,seat_booking,normal_user_8,L-108,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
+req_c_9,seat_booking,normal_user_9,L-109,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
+req_c_10,seat_booking,normal_user_10,L-110,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
+req_c_11,seat_booking,normal_user_11,L-111,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
+req_c_12,seat_booking,normal_user_12,L-112,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
+req_c_13,seat_booking,normal_user_13,L-113,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
+req_c_14,seat_booking,normal_user_14,L-114,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
+req_c_15,seat_booking,normal_user_15,L-115,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
+req_c_16,seat_booking,normal_user_16,L-116,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
+req_c_17,seat_booking,normal_user_17,L-117,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
+req_c_18,seat_booking,normal_user_18,L-118,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
+req_c_19,seat_booking,normal_user_19,L-119,"{""travel_time_mins"": 30, ""distance_km"": 10}",clean,0
 req_r_0,seat_booking,scammer_99,L-200,{},rule_violation,1
 req_r_1,seat_booking,scammer_99,L-201,{},rule_violation,1
 req_r_2,seat_booking,scammer_99,L-202,{},rule_violation,1
 req_r_3,seat_booking,scammer_99,L-203,{},rule_violation,1
 req_r_4,seat_booking,scammer_99,L-204,{},rule_violation,1
-req_r_5,seat_booking,normal_user_105,L-205,"{""travel_time_mins"": 1, ""distance_km"": 100}",rule_violation,1
-req_r_6,seat_booking,normal_user_106,L-206,"{""travel_time_mins"": 1, ""distance_km"": 100}",rule_violation,1
-req_r_7,seat_booking,normal_user_107,L-207,"{""travel_time_mins"": 1, ""distance_km"": 100}",rule_violation,1
-req_r_8,seat_booking,normal_user_108,L-208,"{""travel_time_mins"": 1, ""distance_km"": 100}",rule_violation,1
-req_r_9,seat_booking,normal_user_109,L-209,"{""travel_time_mins"": 1, ""distance_km"": 100}",rule_violation,1
-req_l_0,seat_booking,normal_user_200,L-300,"{""is_suspicious"": true}",llm_violation,1
-req_l_1,seat_booking,normal_user_201,L-301,"{""is_suspicious"": true}",llm_violation,1
-req_l_2,seat_booking,normal_user_202,L-302,"{""is_suspicious"": true}",llm_violation,1
-req_l_3,seat_booking,normal_user_203,L-303,"{""is_suspicious"": true}",llm_violation,1
-req_l_4,seat_booking,normal_user_204,L-304,"{""is_suspicious"": true}",llm_violation,1
-req_l_5,seat_booking,normal_user_205,L-305,"{""is_suspicious"": true}",llm_violation,1
-req_l_6,seat_booking,normal_user_206,L-306,"{""is_suspicious"": true}",llm_violation,1
-req_l_7,seat_booking,normal_user_207,L-307,"{""is_suspicious"": true}",llm_violation,1
-req_l_8,seat_booking,normal_user_208,L-308,"{""is_suspicious"": true}",llm_violation,1
-req_l_9,seat_booking,normal_user_209,L-309,"{""is_suspicious"": true}",llm_violation,1
+req_r_5,seat_booking,normal_user_105,L-205,"{""travel_time_mins"": 1, ""distance_km"": 500}",rule_violation,1
+req_r_6,seat_booking,normal_user_106,L-206,"{""travel_time_mins"": 1, ""distance_km"": 500}",rule_violation,1
+req_r_7,seat_booking,normal_user_107,L-207,"{""travel_time_mins"": 1, ""distance_km"": 500}",rule_violation,1
+req_r_8,seat_booking,normal_user_108,L-208,"{""travel_time_mins"": 1, ""distance_km"": 500}",rule_violation,1
+req_r_9,seat_booking,normal_user_109,L-209,"{""travel_time_mins"": 1, ""distance_km"": 500}",rule_violation,1
+req_l_0,seat_booking,normal_user_200,L-300,"{""bulk_order"": true}",llm_violation,1
+req_l_1,seat_booking,normal_user_201,L-301,"{""bulk_order"": true}",llm_violation,1
+req_l_2,seat_booking,normal_user_202,L-302,"{""bulk_order"": true}",llm_violation,1
+req_l_3,seat_booking,normal_user_203,L-303,"{""bulk_order"": true}",llm_violation,1
+req_l_4,seat_booking,normal_user_204,L-304,"{""bulk_order"": true}",llm_violation,1
+req_l_5,seat_booking,normal_user_205,L-305,"{""bulk_order"": true}",llm_violation,1
+req_l_6,seat_booking,normal_user_206,L-306,"{""bulk_order"": true}",llm_violation,1
+req_l_7,seat_booking,normal_user_207,L-307,"{""bulk_order"": true}",llm_violation,1
+req_l_8,seat_booking,normal_user_208,L-308,"{""bulk_order"": true}",llm_violation,1
+req_l_9,seat_booking,normal_user_209,L-309,"{""bulk_order"": true}",llm_violation,1

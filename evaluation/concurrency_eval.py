@@ -1,81 +1,120 @@
+"""
+Concurrency evaluation: static vs adaptive rate limiting.
+Compares p99 latency, queue depth, throughput, and rejection rate.
+"""
 import sys
 import os
 import time
+import threading
 from concurrent.futures import ThreadPoolExecutor
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from fastapi.testclient import TestClient
-from src.gateway.api import app, SessionLocal, Base, engine
+from src.gateway.api import app, Base, engine
 from src.data.queue_client import queue_client_instance
 from src.concurrency_controller.signal_collector import accumulator
+from evaluation.metrics import p99_latency, p50_latency, throughput, print_table
 
-STEPS = [(2, 10), (2, 50), (2, 100)] # (duration_sec, rps) 
+STEPS = [(2, 10), (2, 50), (2, 100)]
+
 
 def reset_state():
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
-    queue_client_instance._in_flight.clear()
     accumulator.extract_and_reset()
 
-def run_strategy(strategy: str):
+
+def run_strategy(strategy: str) -> list:
     import src.gateway.middleware as mw
     import src.concurrency_controller.controller as cc
     mw.RATE_LIMIT_STRATEGY = strategy
     cc.RATE_LIMIT_STRATEGY = strategy
-    
+
     reset_state()
-    results = []
-    
+    rows = []
+
     with TestClient(app) as client:
-        # Pre-warm DB
-        client.post("/bookings", json={"domain": "seat_booking", "resource_id": "warmup"}, headers={"X-User-Id": "eval_user"})
+        # warm-up
+        client.post("/bookings",
+                    json={"domain": "seat_booking", "resource_id": "A-1"},
+                    headers={"X-User-Id": "warmup"})
         accumulator.extract_and_reset()
-        
+
         for duration, rps in STEPS:
-            print(f"[{strategy}] Running load ramp: {rps} RPS for {duration} seconds...")
-            
-            req_count = duration * rps
-            
-            def send_req(_):
+            n = duration * rps
+            counters = {"accepted": 0, "queued": 0, "rejected": 0}
+            lock = threading.Lock()
+            start = time.time()
+
+            def send(i, _c=counters, _l=lock):
                 try:
-                    client.post("/bookings", json={"domain": "seat_booking", "resource_id": "L-101"}, headers={"X-User-Id": "eval_user"})
-                except Exception as e:
-                    print(f"Request error: {e}")
-                
+                    r = client.post(
+                        "/bookings",
+                        json={"domain": "seat_booking", "resource_id": "A-1"},
+                        headers={"X-User-Id": f"eval_user_{i % 30}"},
+                    )
+                    key = "accepted" if r.status_code == 200 else "queued" if r.status_code == 202 else "rejected"
+                except Exception:
+                    key = "rejected"
+                with _l:
+                    _c[key] += 1
+
             with ThreadPoolExecutor(max_workers=min(rps, 50)) as pool:
-                pool.map(send_req, range(req_count))
-                
-            # Allow background workers a tiny bit of time to drain queue if they can
-            time.sleep(1)
-            
-            latencies, errors, total = accumulator.extract_and_reset()
-            p99 = 0.0
-            if total > 0:
-                latencies.sort()
-                p99 = latencies[min(int(len(latencies) * 0.99), len(latencies)-1)]
-                
+                pool.map(send, range(n))
+
+            elapsed = time.time() - start
+            time.sleep(0.5)
+
+            lats, errs, total = accumulator.extract_and_reset()
             q_depth = queue_client_instance.get_total_depth()
-            
-            results.append({
-                "rps": rps,
-                "p99": p99,
+
+            rows.append({
+                "rps": rps, "total": total,
+                "accepted": counters["accepted"],
+                "queued": counters["queued"],
+                "rejected": counters["rejected"],
+                "p50": p50_latency(lats),
+                "p99": p99_latency(lats),
+                "throughput": throughput(total, elapsed),
                 "q_depth": q_depth,
-                "errors": errors,
-                "total": total
+                "errors": errs,
             })
-            
-    return results
+
+    return rows
+
 
 def run_concurrency_eval():
-    static_res = run_strategy('static')
-    adaptive_res = run_strategy('adaptive')
-    
-    print("\n--- Concurrency Evaluation Metrics ---")
-    print(f"{'RPS':<10} | {'Static P99 (ms)':<15} | {'Adaptive P99 (ms)':<17} | {'Static Q-Depth':<15} | {'Adaptive Q-Depth':<17} | {'Static Errs':<12} | {'Adaptive Errs':<14}")
-    print("-" * 115)
-    
-    for i in range(len(STEPS)):
-        print(f"{static_res[i]['rps']:<10} | {static_res[i]['p99']:<15.1f} | {adaptive_res[i]['p99']:<17.1f} | {static_res[i]['q_depth']:<15} | {adaptive_res[i]['q_depth']:<17} | {static_res[i]['errors']:<12} | {adaptive_res[i]['errors']:<14}")
+    print("Running static strategy...")
+    static_rows = run_strategy("static")
+
+    print("Running adaptive strategy...")
+    adaptive_rows = run_strategy("adaptive")
+
+    print("\n" + "=" * 80)
+    print("  CONCURRENCY EVALUATION -- Static vs Adaptive Rate Limiting")
+    print("=" * 80)
+
+    table_rows = []
+    for s, a in zip(static_rows, adaptive_rows):
+        table_rows.append([
+            s["rps"],
+            s["p99"], a["p99"],
+            s["queued"], a["queued"],
+            s["rejected"], a["rejected"],
+            s["q_depth"], a["q_depth"],
+        ])
+
+    print_table(
+        ["RPS",
+         "Static P99", "Adaptive P99",
+         "Static Q", "Adaptive Q",
+         "Static Rej", "Adaptive Rej",
+         "Static Depth", "Adaptive Depth"],
+        table_rows,
+    )
+    print()
+    return static_rows, adaptive_rows
+
 
 if __name__ == "__main__":
     run_concurrency_eval()

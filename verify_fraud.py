@@ -23,8 +23,8 @@ def run_test():
         assert resp3.status_code == 200, f"Expected 200, got {resp3.status_code}"
         print("Pass test passed.")
         
-        # 4. Flag test (suspicious)
-        resp4 = client.post("/bookings", json={"domain": "seat_booking", "resource_id": "F-104", "extra_data": {"is_suspicious": True}}, headers={"X-User-Id": "normal_3"})
+        # 4. Flag test (bulk order triggers LLM scoring)
+        resp4 = client.post("/bookings", json={"domain": "seat_booking", "resource_id": "F-104", "extra_data": {"bulk_order": True}}, headers={"X-User-Id": "normal_3"})
         assert resp4.status_code == 200, f"Expected 200, got {resp4.status_code}"
         print("Flag test passed (API level).")
         

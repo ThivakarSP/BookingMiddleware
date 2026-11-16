@@ -52,20 +52,34 @@ class QueueClient:
 
     def __init__(self):
         self._connection: Optional[aio_pika.abc.AbstractRobustConnection] = None
-        self._shared_channel: Optional[aio_pika.abc.AbstractChannel]     = None
-        self._in_flight:  Dict[str, QueueMessage]                         = {}
+        # Separate channels: publish channel for enqueue, consume channel for dequeue.
+        # Sharing one channel causes Basic.Get RPCs to be cancelled when the channel
+        # is simultaneously used for publish operations.
+        self._publish_channel: Optional[aio_pika.abc.AbstractChannel]  = None
+        self._consume_channel: Optional[aio_pika.abc.AbstractChannel]  = None
+        self._in_flight:  Dict[str, QueueMessage]                       = {}
 
         self._redis_sync  = redis.from_url(REDIS_URL, decode_responses=True)
         self._redis_async: Optional[aioredis.Redis] = None
 
-    async def _get_channel(self) -> aio_pika.abc.AbstractChannel:
+    async def _ensure_connection(self):
         if self._connection is None or self._connection.is_closed:
             self._connection = await aio_pika.connect_robust(RABBITMQ_URL)
-            self._shared_channel = None
-        if self._shared_channel is None or self._shared_channel.is_closed:
-            self._shared_channel = await self._connection.channel()
-            await self._shared_channel.set_qos(prefetch_count=1)
-        return self._shared_channel
+            self._publish_channel = None
+            self._consume_channel = None
+
+    async def _get_publish_channel(self) -> aio_pika.abc.AbstractChannel:
+        await self._ensure_connection()
+        if self._publish_channel is None or self._publish_channel.is_closed:
+            self._publish_channel = await self._connection.channel()
+        return self._publish_channel
+
+    async def _get_consume_channel(self) -> aio_pika.abc.AbstractChannel:
+        await self._ensure_connection()
+        if self._consume_channel is None or self._consume_channel.is_closed:
+            self._consume_channel = await self._connection.channel()
+            await self._consume_channel.set_qos(prefetch_count=1)
+        return self._consume_channel
 
     async def _aredis(self) -> aioredis.Redis:
         if self._redis_async is None:
@@ -80,7 +94,6 @@ class QueueClient:
         )
         dl_q = await ch.declare_queue(f"{name}.dead", durable=True)
         await dl_q.bind(dlx, routing_key=name)
-
         return await ch.declare_queue(
             name, durable=True,
             arguments={"x-dead-letter-exchange":    f"{name}.dlx",
@@ -107,7 +120,7 @@ class QueueClient:
     async def async_enqueue(self, queue_name: str,
                              payload: Dict[str, Any]) -> str:
         message_id = str(uuid.uuid4())
-        ch  = await self._get_channel()
+        ch  = await self._get_publish_channel()
         await self._declare(ch, queue_name)
 
         body = json.dumps({**payload,
@@ -133,7 +146,7 @@ class QueueClient:
         return message_id
 
     async def async_dequeue(self, queue_name: str) -> Optional[QueueMessage]:
-        ch    = await self._get_channel()
+        ch    = await self._get_consume_channel()
         queue = await self._declare(ch, queue_name)
 
         raw = await queue.get(no_ack=False, fail=False)
@@ -166,6 +179,18 @@ class QueueClient:
         if msg._raw:
             await msg._raw.nack(requeue=False)   # DLX handles routing
         # Re-publish with updated retry count so workers can check it
+        await self.async_enqueue(
+            queue_name,
+            {**msg.payload, "_retry_count": msg.retry_count}
+        )
+
+    async def async_requeue_no_retry(self, queue_name: str, message_id: str):
+        """Requeue without incrementing retry_count. Used for transient quota errors."""
+        msg = self._in_flight.pop(message_id, None)
+        if not msg:
+            return
+        if msg._raw:
+            await msg._raw.nack(requeue=False)
         await self.async_enqueue(
             queue_name,
             {**msg.payload, "_retry_count": msg.retry_count}
@@ -214,7 +239,7 @@ class QueueClient:
             return 0
 
     async def _async_get_depth(self, queue_name: str) -> int:
-        ch = await self._get_channel()
+        ch = await self._get_publish_channel()
         try:
             q = await ch.declare_queue(queue_name, durable=True, passive=True)
             return q.declaration_result.message_count

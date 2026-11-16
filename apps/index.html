@@ -3,51 +3,223 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Booking Middleware Platform</title>
+<title>Adaptive Booking Middleware</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; }
-  h1 { font-size: 2rem; font-weight: 700; margin-bottom: 8px; text-align: center; }
-  .subtitle { color: #94a3b8; font-size: 0.95rem; margin-bottom: 48px; text-align: center; max-width: 520px; }
-  .cards { display: flex; gap: 20px; flex-wrap: wrap; justify-content: center; }
-  .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 28px 32px; width: 240px; text-align: center; text-decoration: none; color: inherit; transition: border-color 0.2s, transform 0.15s; cursor: pointer; }
-  .card:hover { border-color: #38bdf8; transform: translateY(-3px); }
-  .card .icon { font-size: 2.5rem; margin-bottom: 12px; }
-  .card h2 { font-size: 1rem; font-weight: 600; margin-bottom: 6px; }
-  .card p { color: #94a3b8; font-size: 0.8rem; line-height: 1.5; }
-  .badge { display: inline-block; margin-top: 12px; padding: 3px 10px; border-radius: 999px; font-size: 0.7rem; font-weight: 600; background: #1e3a5f20; color: #60a5fa; border: 1px solid #1e3a5f; }
-  .api-link { margin-top: 40px; color: #64748b; font-size: 0.8rem; }
-  .api-link a { color: #38bdf8; text-decoration: none; }
-  .api-link a:hover { text-decoration: underline; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; padding: 40px 24px; }
+  .hero { text-align: center; max-width: 720px; margin: 0 auto 56px; }
+  .hero .tag { display: inline-block; background: #1e3a5f; color: #38bdf8; border: 1px solid #1e4a7a; border-radius: 999px; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; padding: 4px 14px; margin-bottom: 20px; }
+  .hero h1 { font-size: 2.4rem; font-weight: 800; line-height: 1.2; margin-bottom: 16px; }
+  .hero h1 span { color: #38bdf8; }
+  .hero p { color: #94a3b8; font-size: 1rem; line-height: 1.7; max-width: 560px; margin: 0 auto 28px; }
+  .hero-links { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .hero-links a { padding: 9px 20px; border-radius: 8px; font-size: 0.85rem; font-weight: 600; text-decoration: none; transition: opacity 0.15s; }
+  .btn-primary { background: #3b82f6; color: #fff; }
+  .btn-primary:hover { opacity: 0.85; }
+  .btn-outline { background: transparent; color: #94a3b8; border: 1px solid #334155; }
+  .btn-outline:hover { border-color: #38bdf8; color: #38bdf8; }
+
+  /* Architecture flow */
+  .section-title { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: #475569; text-align: center; margin-bottom: 24px; }
+  .arch { max-width: 860px; margin: 0 auto 56px; }
+  .arch-flow { display: flex; align-items: center; justify-content: center; gap: 0; flex-wrap: wrap; }
+  .arch-node { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 14px 18px; text-align: center; min-width: 110px; }
+  .arch-node .n-icon { font-size: 1.4rem; margin-bottom: 6px; }
+  .arch-node .n-label { font-size: 0.72rem; font-weight: 700; color: #e2e8f0; }
+  .arch-node .n-sub { font-size: 0.62rem; color: #64748b; margin-top: 2px; }
+  .arch-node.highlight { border-color: #3b82f6; background: #1e3a5f20; }
+  .arch-node.highlight .n-label { color: #60a5fa; }
+  .arch-arrow { color: #334155; font-size: 1.2rem; padding: 0 6px; }
+  .arch-middleware { background: #1e293b; border: 2px solid #3b82f6; border-radius: 14px; padding: 20px 24px; margin: 24px auto; max-width: 860px; }
+  .arch-middleware .mw-title { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #3b82f6; margin-bottom: 14px; text-align: center; }
+  .mw-layers { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+  .mw-layer { background: #0f172a; border-radius: 8px; padding: 10px 12px; }
+  .mw-layer .l-name { font-size: 0.75rem; font-weight: 700; color: #e2e8f0; margin-bottom: 4px; }
+  .mw-layer .l-desc { font-size: 0.68rem; color: #64748b; line-height: 1.5; }
+  .mw-layer .l-tech { font-size: 0.62rem; color: #38bdf8; margin-top: 4px; font-family: monospace; }
+
+  /* Feature cards */
+  .features { max-width: 860px; margin: 0 auto 56px; }
+  .feat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+  .feat-card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 18px; }
+  .feat-card .f-icon { font-size: 1.5rem; margin-bottom: 10px; }
+  .feat-card .f-title { font-size: 0.88rem; font-weight: 700; margin-bottom: 6px; }
+  .feat-card .f-desc { font-size: 0.75rem; color: #64748b; line-height: 1.6; }
+  .feat-card .f-badge { display: inline-block; margin-top: 8px; padding: 2px 8px; border-radius: 4px; font-size: 0.62rem; font-weight: 700; font-family: monospace; background: #0f172a; color: #a78bfa; border: 1px solid #3b0764; }
+
+  /* Demo clients */
+  .demos { max-width: 860px; margin: 0 auto 40px; }
+  .demo-note { background: #1e293b; border: 1px solid #334155; border-left: 3px solid #f59e0b; border-radius: 8px; padding: 12px 16px; margin-bottom: 20px; font-size: 0.8rem; color: #94a3b8; line-height: 1.6; }
+  .demo-note strong { color: #fbbf24; }
+  .demo-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
+  .demo-card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 20px; text-align: center; text-decoration: none; color: inherit; transition: border-color 0.2s, transform 0.15s; }
+  .demo-card:hover { border-color: #38bdf8; transform: translateY(-2px); }
+  .demo-card .d-icon { font-size: 2rem; margin-bottom: 10px; }
+  .demo-card .d-title { font-size: 0.9rem; font-weight: 700; margin-bottom: 4px; }
+  .demo-card .d-desc { font-size: 0.72rem; color: #64748b; line-height: 1.5; }
+  .demo-card .d-tag { display: inline-block; margin-top: 10px; padding: 2px 8px; border-radius: 999px; font-size: 0.65rem; font-weight: 600; background: #1e3a5f20; color: #60a5fa; border: 1px solid #1e3a5f; }
+
+  .footer { text-align: center; color: #334155; font-size: 0.75rem; margin-top: 40px; }
+  .footer a { color: #475569; text-decoration: none; }
+  .footer a:hover { color: #38bdf8; }
 </style>
 </head>
 <body>
-<h1>🗂️ Booking Middleware Platform</h1>
-<p class="subtitle">Domain-agnostic ticket booking middleware with high-concurrency queue, adaptive rate limiting, LLM fraud scoring, and anomaly detection.</p>
 
-<div class="cards">
-  <a class="card" href="/apps/admin-dashboard/" target="_blank">
-    <div class="icon">📊</div>
-    <h2>Admin Dashboard</h2>
-    <p>Real-time monitoring of bookings, rate limits, fraud scores, anomaly alerts, and queue depth.</p>
-    <span class="badge">Opens in new tab</span>
-  </a>
-  <a class="card" href="/apps/seat-booking-vendor/" target="_blank">
-    <div class="icon">💺</div>
-    <h2>Seat Booking</h2>
-    <p>Interactive seat map for the <code>seat_booking</code> domain. Reserve, commit, and cancel seats.</p>
-    <span class="badge">Opens in new tab</span>
-  </a>
-  <a class="card" href="/apps/capacity-booking-vendor/" target="_blank">
-    <div class="icon">🎟️</div>
-    <h2>Capacity Booking</h2>
-    <p>General admission and capacity-based booking for <code>capacity_booking</code> and <code>standing_event</code> domains.</p>
-    <span class="badge">Opens in new tab</span>
-  </a>
+<div class="hero">
+  <div class="tag">&#x1F527; Middleware Layer</div>
+  <h1>Adaptive Booking <span>Middleware</span></h1>
+  <p>A domain-agnostic middleware layer that any vendor can plug into. It handles concurrency, overflow queuing, fraud detection, and adaptive rate limiting — so vendor applications never need to.</p>
+  <div class="hero-links">
+    <a href="/apps/admin-dashboard/" class="btn-primary">&#x1F4CA; Middleware Monitor</a>
+    <a href="/docs" target="_blank" class="btn-outline">&#x1F4D6; REST API Docs</a>
+    <a href="/apps/seat-booking-vendor/" class="btn-outline">&#x1F9EA; Demo: Seat Vendor</a>
+    <a href="/apps/capacity-booking-vendor/" class="btn-outline">&#x1F9EA; Demo: Capacity Vendor</a>
+  </div>
 </div>
 
-<p class="api-link">
-  API docs: <a href="/docs" target="_blank">/docs (Swagger)</a> &nbsp;·&nbsp; <a href="/redoc" target="_blank">/redoc</a>
-</p>
+<!-- Architecture -->
+<div class="arch">
+  <div class="section-title">&#x2500; How it fits in your stack &#x2500;</div>
+  <div class="arch-flow">
+    <div class="arch-node">
+      <div class="n-icon">&#x1F5A5;&#xFE0F;</div>
+      <div class="n-label">Vendor UI</div>
+      <div class="n-sub">Any frontend</div>
+    </div>
+    <div class="arch-arrow">&#x2192;</div>
+    <div class="arch-node highlight">
+      <div class="n-icon">&#x1F527;</div>
+      <div class="n-label">This Middleware</div>
+      <div class="n-sub">FastAPI Gateway</div>
+    </div>
+    <div class="arch-arrow">&#x2192;</div>
+    <div class="arch-node">
+      <div class="n-icon">&#x1F5C4;&#xFE0F;</div>
+      <div class="n-label">SQLite DB</div>
+      <div class="n-sub">WAL mode</div>
+    </div>
+  </div>
+
+  <div class="arch-middleware">
+    <div class="mw-title">&#x2500; Middleware Internal Layers &#x2500;</div>
+    <div class="mw-layers">
+      <div class="mw-layer">
+        <div class="l-name">&#x1F6A6; Rate Limiter</div>
+        <div class="l-desc">Fixed-window counters across 4 scopes: global, per-domain, per-IP, per-user</div>
+        <div class="l-tech">Redis · INCR/TTL</div>
+      </div>
+      <div class="mw-layer">
+        <div class="l-name">&#x1F4E8; Overflow Queue</div>
+        <div class="l-desc">Rate-limited requests are buffered and retried — never dropped. Dead-letter on max retries</div>
+        <div class="l-tech">RabbitMQ · aio-pika</div>
+      </div>
+      <div class="mw-layer">
+        <div class="l-name">&#x1F6E1;&#xFE0F; Fraud Detection</div>
+        <div class="l-desc">Stage 1: rule-based pre-filter. Stage 2: async LLM deep scoring on flagged bookings</div>
+        <div class="l-tech">Gemini 2.5 Flash</div>
+      </div>
+      <div class="mw-layer">
+        <div class="l-name">&#x1F4C8; Anomaly Detector</div>
+        <div class="l-desc">Rolling-window &#x3BC;+3&#x3C3; spike detection on volume, user concentration, velocity</div>
+        <div class="l-tech">SQLite · background task</div>
+      </div>
+      <div class="mw-layer">
+        <div class="l-name">&#x1F504; AIMD Controller</div>
+        <div class="l-desc">Adaptive rate limits: &#xD7;0.5 on stress, +10 on healthy. Bounded per scope</div>
+        <div class="l-tech">Redis · 5s control loop</div>
+      </div>
+      <div class="mw-layer">
+        <div class="l-name">&#x1F4CB; Booking Engine</div>
+        <div class="l-desc">Atomic reserve/commit/cancel with capacity enforcement. Domain config via YAML</div>
+        <div class="l-tech">SQLAlchemy · FOR UPDATE</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Features -->
+<div class="features">
+  <div class="section-title">&#x2500; Middleware Capabilities &#x2500;</div>
+  <div class="feat-grid">
+    <div class="feat-card">
+      <div class="f-icon">&#x1F9E9;</div>
+      <div class="f-title">Domain-Agnostic by Design</div>
+      <div class="f-desc">Drop a YAML file in <code>config/domains/</code> to onboard any booking domain — seats, slots, capacity, standing events — with zero code changes.</div>
+      <div class="f-badge">config/domains/*.yaml</div>
+    </div>
+    <div class="feat-card">
+      <div class="f-icon">&#x26A1;</div>
+      <div class="f-title">High-Concurrency Safe</div>
+      <div class="f-desc">Atomic <code>SELECT FOR UPDATE</code> prevents double-booking under concurrent load. SQLite WAL mode enables parallel reads without blocking writes.</div>
+      <div class="f-badge">state_store.py</div>
+    </div>
+    <div class="feat-card">
+      <div class="f-icon">&#x1F4CA;</div>
+      <div class="f-title">Adaptive Rate Limiting</div>
+      <div class="f-desc">AIMD controller adjusts limits every 5s based on p99 latency and error rate. Vendor apps never implement throttling logic themselves.</div>
+      <div class="f-badge">RATE_LIMIT_STRATEGY=adaptive</div>
+    </div>
+    <div class="feat-card">
+      <div class="f-icon">&#x1F916;</div>
+      <div class="f-title">Two-Stage Fraud Pipeline</div>
+      <div class="f-desc">Synchronous rule-based pre-filter on every request. Async LLM scoring only on flagged bookings — keeps the hot path fast.</div>
+      <div class="f-badge">pre_filter + llm_scorer</div>
+    </div>
+    <div class="feat-card">
+      <div class="f-icon">&#x1F4E6;</div>
+      <div class="f-title">Overflow Queue</div>
+      <div class="f-desc">Rate-limited requests are enqueued to RabbitMQ and processed by background workers. Clients poll <code>GET /queue/{id}</code> for status.</div>
+      <div class="f-badge">POST /bookings → 202</div>
+    </div>
+    <div class="feat-card">
+      <div class="f-icon">&#x1F6A8;</div>
+      <div class="f-title">Statistical Anomaly Detection</div>
+      <div class="f-desc">Background detector flags volume spikes, bot velocity, and resource concentration using &#x3BC;+3&#x3C3; rolling windows per domain.</div>
+      <div class="f-badge">GET /admin/anomaly-alerts</div>
+    </div>
+  </div>
+</div>
+
+<!-- Demo clients -->
+<div class="demos">
+  <div class="section-title">&#x2500; Plugged-in Demo Vendor Clients &#x2500;</div>
+  <div class="demo-note">
+    <strong>These are not the product.</strong> The vendor UIs below are thin demo clients that call the middleware REST API to demonstrate the full booking lifecycle — reserve &#x2192; commit &#x2192; cancel — and show how rate limiting, fraud filtering, and queue overflow surface to a real frontend.
+  </div>
+  <div class="demo-grid">
+    <a class="demo-card" href="/apps/admin-dashboard/">
+      <div class="d-icon">&#x1F4CA;</div>
+      <div class="d-title">Middleware Monitor</div>
+      <div class="d-desc">Live view of all middleware internals: booking stats, queue depth, rate limit counters, fraud scores, anomaly alerts.</div>
+      <div class="d-tag">Admin Panel</div>
+    </a>
+    <a class="demo-card" href="/apps/seat-booking-vendor/">
+      <div class="d-icon">&#x1F4BA;</div>
+      <div class="d-title">Seat Booking Client</div>
+      <div class="d-desc">Demo vendor using <code>seat_booking</code> and <code>slot_booking</code> domains. Shows reserve → commit → cancel flow through the middleware.</div>
+      <div class="d-tag">Demo Vendor</div>
+    </a>
+    <a class="demo-card" href="/apps/capacity-booking-vendor/">
+      <div class="d-icon">&#x1F3DF;&#xFE0F;</div>
+      <div class="d-title">Capacity Booking Client</div>
+      <div class="d-desc">Demo vendor using <code>capacity_booking</code> and <code>standing_event</code> domains. Shows overbooking tolerance and queue overflow.</div>
+      <div class="d-tag">Demo Vendor</div>
+    </a>
+    <a class="demo-card" href="/docs" target="_blank">
+      <div class="d-icon">&#x1F4D6;</div>
+      <div class="d-title">REST API Reference</div>
+      <div class="d-desc">Full Swagger UI for all middleware endpoints. Integrate any vendor by calling <code>POST /bookings</code> with a domain name.</div>
+      <div class="d-tag">Swagger UI</div>
+    </a>
+  </div>
+</div>
+
+<div class="footer">
+  Adaptive Booking Middleware &nbsp;&#xB7;&nbsp;
+  <a href="/docs">API Docs</a> &nbsp;&#xB7;&nbsp;
+  <a href="/redoc">ReDoc</a>
+</div>
+
 </body>
 </html>

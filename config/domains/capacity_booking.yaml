@@ -1,6 +1,6 @@
 domain_name: capacity_booking
 unit_type: general_admission
-hold_duration_secs: 1800
+hold_duration_secs: 120
 cancellation_rule: allowed
 capacity_mode: overbooking_allowed
 overbooking_tolerance_percent: 5.0

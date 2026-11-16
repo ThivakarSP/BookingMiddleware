@@ -1,6 +1,6 @@
 domain_name: slot_booking
 unit_type: time_slot
-hold_duration_secs: 600
+hold_duration_secs: 120
 cancellation_rule: allowed_24h_prior
 capacity_mode: strict
 overbooking_tolerance_percent: 0.0

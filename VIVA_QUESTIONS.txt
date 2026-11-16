@@ -1,0 +1,478 @@
+================================================================
+ADAPTIVE BOOKING MIDDLEWARE — VIVA QUESTIONS & ANSWERS
+================================================================
+Complete flow from start to end, based on actual source code.
+================================================================
+
+
+================================================================
+SECTION 1: PROJECT OVERVIEW & PURPOSE
+================================================================
+
+Q1. What is this project? Is it a booking application?
+A: No. It is a MIDDLEWARE LAYER, not a booking app. It sits between
+   vendor frontends (like a seat booking UI) and backend resources.
+   Any ticket service — seats, slots, capacity, standing events —
+   can plug into it via a single REST API. The middleware handles
+   concurrency, fraud, rate limiting, queuing, and anomaly detection.
+   Vendors do not need to implement any of that themselves.
+
+Q2. What problem does this middleware solve?
+A: High-concurrency booking traffic causes three main problems:
+   1. Resource over-commitment (double booking)
+   2. Bot/scalper abuse (fraud)
+   3. System overload (too many requests at once)
+   This middleware solves all three with: atomic capacity enforcement,
+   two-stage fraud detection, and adaptive rate limiting with overflow
+   queuing so no request is dropped — just delayed.
+
+Q3. What are the main components of the system?
+A: 1. FastAPI Gateway (api.py) — entry point for all HTTP requests
+   2. Rate Limiter (middleware.py) — Redis-backed, 4 scopes
+   3. Fraud Pre-Filter (pre_filter.py) — sync, rule-based
+   4. Booking Engine (booking_engine.py) — reserve/commit/cancel
+   5. Overflow Queue (queue_client.py) — RabbitMQ-backed FIFO
+   6. Booking Worker (booking_worker.py) — drains domain queues
+   7. Fraud Worker (fraud_worker.py) — async LLM scoring
+   8. Anomaly Detector (detector.py) — rolling window spike detection
+   9. AIMD Controller (controller.py) — adaptive rate limit adjustment
+
+Q4. What tech stack is used?
+A: FastAPI (Python async web framework), SQLite with WAL mode
+   (database), Redis (rate limit counters + queue status tracking),
+   RabbitMQ via aio-pika (message queue), Google Gemini 2.5 Flash
+   (LLM fraud scoring), SQLAlchemy ORM, Pydantic for config/schema.
+
+Q5. How do you add a new domain (e.g., parking_slot)?
+A: Drop a new YAML file in config/domains/. No code changes needed.
+   On startup, api.py scans config/domains/*.yaml and creates a
+   BookingEngine instance for each. The domain is immediately live.
+
+
+================================================================
+SECTION 2: REQUEST FLOW — POST /bookings
+================================================================
+
+Q6. Walk me through the complete flow of a POST /bookings request.
+A: Step 1 — Domain check: if booking.domain not in ENGINES, return 400.
+   Step 2 — Fraud pre-filter: evaluate_pre_filter(user_id, extra_data).
+             If result == 'block', log FraudScore and return 403.
+   Step 3 — Rate limiting: enforce 4 Redis counters (global, per_ip,
+             per_user, per_domain). If 429, enqueue to RabbitMQ and
+             return 202 with a message_id.
+   Step 4 — engine.reserve(): atomically check capacity and create
+             a Booking row with status='pending'.
+   Step 5 — If pre_filter == 'flag', enqueue to fraud_scoring queue
+             for async LLM scoring. If 'pass', save FraudScore(pass).
+   Step 6 — Return 200 with booking_id, status, hold_expires_at.
+
+Q7. Why is the domain check done BEFORE rate limiting?
+A: To avoid burning rate limit slots on invalid requests. If the domain
+   doesn't exist, there is no point incrementing Redis counters. This
+   is explicitly commented in api.py: "Domain check first — before
+   burning rate limit slots."
+
+Q8. Why is the fraud pre-filter run BEFORE rate limiting?
+A: The pre-filter is synchronous and has zero network calls — it only
+   checks in-memory data (blacklist, velocity dict, extra_data fields).
+   It is cheaper than a Redis round-trip. Blocking a fraudster before
+   touching Redis saves resources. Also, the pre_filter result is
+   stored in the queue payload so the booking_worker does not re-run
+   it (which would double-count velocity).
+
+Q9. What does status 202 mean in this system?
+A: The request was rate-limited. It was NOT dropped — it was enqueued
+   to RabbitMQ. The client receives a message_id and can poll
+   GET /queue/{message_id} to check when the booking is processed.
+
+Q10. What is hold_expires_at and why does it matter?
+A:  When a booking is reserved, it gets status='pending' and a
+    hold_expires_at timestamp (120 seconds in demo config). The user
+    must call POST /bookings/{id}/commit before this expires. If they
+    don't, the background sweeper marks it 'expired' and frees the
+    capacity. This prevents capacity being locked forever by abandoned
+    bookings.
+
+
+================================================================
+SECTION 3: RATE LIMITING (middleware.py)
+================================================================
+
+Q11. What are the 4 rate limit scopes?
+A:  1. global     — total requests across all users/domains
+    2. per_domain — requests per domain name (e.g., seat_booking)
+    3. per_ip     — requests per client IP address
+    4. per_user   — requests per X-User-Id header value
+    Each scope has its own Redis key and counter.
+
+Q12. How does the fixed-window rate limiter work in Redis?
+A:  Key format: rl:<scope>:<scope_key>
+    On each request: INCR the key (atomic). Check TTL — if TTL < 0
+    (key just created), set EXPIRE to window_secs. If count > limit,
+    raise HTTP 429. The pipeline() call batches INCR + TTL into one
+    round-trip for atomicity and performance.
+
+Q13. What is adaptive rate limiting and how does it work?
+A:  When RATE_LIMIT_STRATEGY=adaptive, the AIMD controller loop runs
+    every 5 seconds. It reads p99 latency and error rate from the
+    signal_collector, reads current limits from Redis keys
+    (rl:limit:<scope>:<scope_key>), applies the AIMD policy, and
+    writes new limits back to Redis. The rate_limiter reads these
+    adaptive limits instead of YAML defaults for global/per_domain.
+
+Q14. What is AIMD? Explain the policy.
+A:  Additive Increase, Multiplicative Decrease — borrowed from TCP
+    congestion control.
+    - If p99 latency > 500ms OR error rate > 5%: new_limit = current * 0.5
+      (multiplicative decrease — aggressive backoff under stress)
+    - If p99 < 100ms AND error rate = 0% AND queue_depth <= 50:
+      new_limit = current + 10 (additive increase — cautious growth)
+    - Otherwise: hold current limit
+    Bounds: global [10, 5000], per_domain [5, 1000].
+
+Q15. Why are per_ip and per_user always static, not adaptive?
+A:  These are anti-abuse limits, not performance limits. A single user
+    should never exceed 5 requests/minute regardless of system health.
+    Adapting them would allow bots to exploit healthy periods.
+
+
+================================================================
+SECTION 4: FRAUD DETECTION — TWO STAGES
+================================================================
+
+Q16. Explain the two-stage fraud detection pipeline.
+A:  Stage 1 (Pre-filter) — synchronous, every request:
+      Runs 4 checks: blacklist, impossible travel, velocity, bulk order.
+      Returns 'block' (403), 'flag' (async LLM), or 'pass'.
+    Stage 2 (LLM Scorer) — asynchronous, flagged bookings only:
+      Booking is reserved first, then enqueued to fraud_scoring queue.
+      fraud_worker calls Gemini 2.5 Flash with domain + user_id +
+      extra_data. If risk_score >= 0.8, the booking is auto-cancelled.
+
+Q17. What are the 4 checks in the pre-filter?
+A:  1. Blacklist: user_id in RULES['pre_filter']['blacklisted_users'] -> block
+    2. Impossible travel: travel_time_mins / distance_km < threshold -> block
+       (borderline ratio = flag)
+    3. Velocity: same user books 8+ times in 60s -> block,
+       3+ times -> flag. Uses in-memory _velocity dict.
+    4. Bulk order: extra_data['bulk_order'] == True OR quantity > 5 -> flag
+
+Q18. Why does the booking_worker NOT re-run the pre-filter?
+A:  The pre-filter uses a module-level _velocity dict. Re-running it
+    in the worker would double-count the user's velocity (once in the
+    API, once in the worker), causing legitimate users to be wrongly
+    flagged or blocked. The pre_filter_result is stored in the queue
+    payload and read directly: payload.get('pre_filter_result', 'pass').
+
+Q19. What happens if GEMINI_API_KEY is not set?
+A:  GeminiFraudScorer.__init__ sets self.client = None if no key.
+    evaluate_fraud_risk returns (0.0, ["Mock score (No GEMINI_API_KEY)"]).
+    The system continues working — all flagged bookings get score 0.0
+    and are not cancelled. This is the fallback/demo mode.
+
+Q20. Why is the LLM scorer async?
+A:  LLM API calls have high latency (hundreds of ms to seconds). Running
+    them synchronously in the request path would block the event loop
+    and degrade throughput for all users. By queuing flagged bookings
+    and processing them in a separate async worker, the main request
+    path stays fast. The booking is reserved immediately; fraud scoring
+    happens in the background.
+
+Q21. What is the cancel_threshold and where is it configured?
+A:  In config/fraud_rules.yaml: llm_scorer.cancel_threshold = 0.8.
+    If the LLM returns risk_score >= 0.8, the fraud_worker calls
+    engine.cancel() on the booking. The threshold is configurable
+    without code changes.
+
+
+================================================================
+SECTION 5: BOOKING ENGINE & CAPACITY
+================================================================
+
+Q22. What does engine.reserve() do?
+A:  1. Validates resource_id against domain's resource_id_regex.
+    2. Calculates max_allowed (adds overbooking tolerance if enabled).
+    3. Creates a Booking object with status='pending' and hold_expires_at.
+    4. Calls state_store.create_booking_atomic() — atomically checks
+       active booking count for that resource and inserts if under limit.
+    5. Returns the new Booking or raises ValueError("Capacity limit reached").
+
+Q23. What is the difference between capacity_mode: strict and overbooking_allowed?
+A:  strict: max_allowed = max_capacity exactly. No extra bookings.
+    overbooking_allowed: max_allowed = max_capacity + (max_capacity *
+    overbooking_tolerance_percent / 100). Allows a configurable buffer
+    above capacity (e.g., airlines oversell seats expecting no-shows).
+
+Q24. What is the booking lifecycle (all statuses)?
+A:  pending -> confirmed (via POST /bookings/{id}/commit before expiry)
+    pending -> expired   (background sweeper after hold_expires_at)
+    pending -> cancelled (via POST /bookings/{id}/cancel)
+    confirmed -> cancelled (only if cancellation_rule != strict_no_refunds)
+
+Q25. What does strict_no_refunds mean?
+A:  In booking_engine.cancel(): if config.cancellation_rule ==
+    'strict_no_refunds' AND booking.status == 'confirmed', it raises
+    ValueError("Cancellations are not allowed for this domain").
+    Pending bookings can still be cancelled. Only confirmed ones are
+    blocked. Configured per-domain in the YAML file.
+
+Q26. How does the system prevent double-booking?
+A:  state_store.create_booking_atomic() uses a SELECT COUNT with a
+    lock before INSERT. It counts active bookings (pending + confirmed)
+    for the resource and only inserts if count < max_allowed. SQLite
+    WAL mode allows concurrent reads while writes are serialized,
+    preventing race conditions.
+
+
+================================================================
+SECTION 6: OVERFLOW QUEUE (RabbitMQ)
+================================================================
+
+Q27. What happens to a rate-limited request?
+A:  It is NOT dropped. The API enqueues the full payload to RabbitMQ
+    via queue_client_instance.async_enqueue(domain, payload). The
+    client receives HTTP 202 with a message_id. The booking_worker
+    drains the queue and processes the booking when capacity allows.
+    The client polls GET /queue/{message_id} for the result.
+
+Q28. What is the dead-letter exchange (DLX) pattern used here?
+A:  Every queue <name> has a companion <name>.dead queue. When a
+    message is nack-ed without requeue (after max retries), RabbitMQ
+    routes it to the DLX, which binds to <name>.dead. This prevents
+    poison messages from blocking the queue forever. Operators can
+    inspect dead-letter queues to diagnose failures.
+
+Q29. How does retry work in the booking_worker?
+A:  On SQLAlchemyError: if msg.retry_count < MAX_RETRIES (3), call
+    async_nack_and_requeue() which nacks the message (sends to DLX)
+    and re-publishes with retry_count+1. On ValueError (capacity full)
+    or unexpected errors: ack immediately and set status to 'failed'.
+    This avoids infinite retries on permanent failures.
+
+Q30. How does the queue client work from sync vs async contexts?
+A:  The QueueClient has both async methods (async_enqueue, async_dequeue)
+    used directly by async workers, and sync wrappers (enqueue, dequeue)
+    used by sync FastAPI routes. The sync wrappers call self._run(coro)
+    which uses asyncio.run_coroutine_threadsafe to schedule on the
+    running event loop and block until done.
+
+
+================================================================
+SECTION 7: ANOMALY DETECTION
+================================================================
+
+Q31. How does the anomaly detector work?
+A:  It runs as a background asyncio task every bucket_interval_seconds
+    (5s). For each domain, it extracts 4 features from recent bookings:
+    volume, user_concentration, resource_concentration, max_user_velocity.
+    It compares each feature against mu + 3*sigma of its rolling window
+    history. If a feature exceeds this threshold AND passes a minimum
+    floor, an AnomalyAlert is saved to the DB.
+
+Q32. What are the 4 features extracted?
+A:  1. volume — total booking count in the bucket
+    2. user_concentration — fraction of bookings from the single most
+       active user (max_user_count / total)
+    3. resource_concentration — fraction targeting the single most
+       booked resource
+    4. max_user_velocity — max bookings by one user in the bucket
+    These detect volume spikes, bot concentration, and scalper patterns.
+
+Q33. What is the warmup period and why is it needed?
+A:  warmup_buckets = 5 (from anomaly_rules.yaml). The detector skips
+    anomaly checks until it has at least 5 historical data points.
+    Without warmup, the first bucket would always trigger alerts because
+    mean=0 and sigma=0, making any non-zero value appear anomalous.
+
+Q34. Why does the detector only check upper-bound spikes, not drops?
+A:  This is explicitly documented in detect_anomalies(): "Volume drops
+    are explicitly out of scope. Drops do not represent bot or scalping
+    signatures." A sudden drop in bookings is not a security concern —
+    it could just be off-peak hours. Only spikes (mu + 3*sigma) indicate
+    bot attacks, scalpers, or system abuse.
+
+Q35. What is the expiry sweeper and why does it use raw SQL?
+A:  _sweep_expired_bookings() runs every 5s inside the anomaly loop.
+    It marks pending bookings with hold_expires_at <= now as 'expired'.
+    It uses a bulk SQLAlchemy UPDATE statement (sa_update) instead of
+    ORM objects because the Booking model has a @validates hook that
+    converts naive datetimes to timezone-aware. SQLite stores datetimes
+    as naive strings, so ORM-level comparison of aware <= naive raises
+    TypeError. The bulk UPDATE bypasses the @validates hook entirely.
+
+
+================================================================
+SECTION 8: DATABASE & MODELS
+================================================================
+
+Q36. What database is used and why WAL mode?
+A:  SQLite with WAL (Write-Ahead Logging) mode. WAL allows concurrent
+    readers while a writer is active — readers don't block writers and
+    writers don't block readers. This is critical for a high-concurrency
+    booking system. Set via PRAGMA journal_mode=WAL on every connection.
+
+Q37. What are the 4 database models?
+A:  1. Booking — id, domain, resource_id, user_id, status,
+       hold_expires_at, created_at, extra_data (JSON)
+    2. RateLimitState — scope, scope_key, current_limit, current_usage
+       (legacy — adaptive mode now uses Redis as source of truth)
+    3. FraudScore — booking_id (FK), pre_filter_result, llm_score,
+       llm_reasoning, scored_at
+    4. AnomalyAlert — scope, anomaly_type, severity, details (JSON)
+
+Q38. What does the @validates decorator do on the Booking model?
+A:  It intercepts every assignment to hold_expires_at, created_at,
+    updated_at and calls ensure_tzaware() to convert naive datetimes
+    to timezone-aware UTC. This ensures consistent datetime handling
+    across the ORM. However, it causes a bug with bulk SQL UPDATE
+    statements (which bypass ORM), which is why the expiry sweeper
+    uses raw SQL instead.
+
+Q39. Why is check_same_thread=False set on the SQLite engine?
+A:  SQLite by default raises an error if the same connection is used
+    from multiple threads. FastAPI uses a thread pool for sync routes,
+    so multiple threads may share the engine. check_same_thread=False
+    disables this check. Thread safety is ensured by SQLAlchemy's
+    connection pool and per-request sessions (get_db dependency).
+
+
+================================================================
+SECTION 9: BACKGROUND TASKS & LIFESPAN
+================================================================
+
+Q40. How are background tasks started and stopped?
+A:  Using FastAPI's @asynccontextmanager lifespan. On startup:
+    asyncio.create_task() is called for: run_controller_loop,
+    2x run_queue_worker, run_fraud_worker, run_anomaly_detector.
+    On shutdown (after yield): all tasks are cancelled with task.cancel().
+    This ensures clean shutdown without orphaned threads.
+
+Q41. Why are there 2 booking workers?
+A:  WORKER_COUNT = 2. Two workers drain domain queues in parallel,
+    doubling throughput for queued bookings. Each worker iterates over
+    all domains and dequeues one message per domain per cycle. Workers
+    are identified by worker_id for logging/debugging.
+
+Q42. What does MetricsMiddleware do?
+A:  It wraps every request, records start time, calls the next handler,
+    then calls accumulator.record_request(latency_ms, is_error). The
+    signal_collector accumulates p99 latency and error rate which the
+    AIMD controller reads every 5 seconds to decide whether to increase
+    or decrease rate limits.
+
+
+================================================================
+SECTION 10: CONFIGURATION
+================================================================
+
+Q43. How is domain configuration structured?
+A:  Each domain has a YAML file in config/domains/. Fields include:
+    domain_name, unit_type, hold_duration_secs, cancellation_rule,
+    capacity_mode, overbooking_tolerance_percent, resource_id_regex,
+    max_capacity. The DomainConfig Pydantic model validates the YAML.
+    Adding a new domain = dropping a new YAML file, no code changes.
+
+Q44. What does resource_id_regex do?
+A:  In booking_engine.reserve(), re.match(config.resource_id_regex,
+    resource_id) validates the format before any DB operation. For
+    seat_booking it is "^[A-Z]-[0-9]+$" (e.g., A-1, B-12). Invalid
+    formats raise ValueError immediately, preventing garbage data.
+
+Q45. Where are fraud rules configured?
+A:  config/fraud_rules.yaml. Contains:
+    pre_filter.blacklisted_users: list of blocked user IDs
+    pre_filter.impossible_travel_threshold: min mins/km ratio
+    llm_scorer.cancel_threshold: 0.8 (auto-cancel if score >= this)
+
+Q46. Where are rate limit defaults configured?
+A:  config/rate_limit_defaults.yaml. Contains:
+    window_secs: 60
+    limits: global=1000, per_domain=200, per_ip=50, per_user=5
+    In adaptive mode, global and per_domain limits are overridden
+    by the AIMD controller via Redis keys.
+
+
+================================================================
+SECTION 11: TESTING & EVALUATION
+================================================================
+
+Q47. What test categories exist?
+A:  tests/test_engine.py — booking lifecycle, capacity enforcement,
+    cancellation rules, overbooking, regex validation
+    tests/test_fraud_scoring.py — pre-filter block/flag/pass for all
+    4 checks (blacklist, travel, velocity, bulk_order)
+    tests/test_anomaly_detector.py — feature extractor and spike
+    detector with warmup, sigma threshold, minimum floor checks
+
+Q48. Why do fraud scoring tests use unique user IDs per test?
+A:  The pre_filter uses a module-level _velocity dict that persists
+    across tests. If two tests use the same user_id, velocity counts
+    accumulate and the second test may get 'flag' or 'block' when it
+    expects 'pass'. Unique IDs (e.g., "test_blacklist_user_1") isolate
+    each test's velocity state.
+
+Q49. What are the evaluation scripts for?
+A:  evaluation/fraud_eval.py — precision/recall/F1 of the pre-filter
+    on a labeled synthetic dataset
+    evaluation/concurrency_eval.py — throughput comparison of static
+    vs adaptive rate limiting under load
+    evaluation/baseline_static_limiter.py — thread-safe static limiter
+    baseline for comparison
+    evaluation/run_experiment.py — orchestrates all eval steps
+
+Q50. What is the synthetic dataset and how is it generated?
+A:  generate_dataset.py creates labeled_fraud_test_set.csv with 3 types:
+    clean (normal bookings), rule_violation (blacklist/travel/velocity),
+    llm_violation (bulk_order=True for LLM flagging). The dataset is
+    used by fraud_eval.py to measure pre-filter accuracy. llm_violation
+    rows use bulk_order:True because is_suspicious is ignored by the
+    pre-filter (server-side only decision).
+
+
+================================================================
+SECTION 12: KEY DESIGN DECISIONS & TRADEOFFS
+================================================================
+
+Q51. Why use RabbitMQ instead of a simple in-memory queue?
+A:  RabbitMQ provides durability (messages survive restarts), dead-letter
+    exchange for failed messages, and horizontal scalability (multiple
+    worker instances). An in-memory queue loses all messages on crash.
+    For a booking system, losing queued requests is unacceptable.
+
+Q52. Why use Redis for rate limiting instead of SQLite?
+A:  Redis INCR is atomic and sub-millisecond. SQLite would require a
+    transaction + row lock for each rate limit check, adding latency
+    to every request. Redis also supports TTL natively (EXPIRE), making
+    window rollover trivial. For high-concurrency rate limiting, Redis
+    is the standard choice.
+
+Q53. What is the tradeoff of async LLM scoring?
+A:  Pro: Main request path is fast — booking is reserved immediately.
+    Con: There is a window between reservation and LLM scoring where a
+    fraudulent booking exists in 'pending' state. If the LLM cancels it,
+    the user already received a 200 response. This is an eventual
+    consistency tradeoff — acceptable because the hold expires anyway
+    if not committed, and the booking is cancelled before confirmation.
+
+Q54. Why does the anomaly detector run inside the same loop as the expiry sweeper?
+A:  Both are low-frequency background tasks (every 5s). Combining them
+    in one asyncio task avoids spawning an extra task and ensures the
+    expiry sweep happens before anomaly feature extraction — so expired
+    bookings don't inflate the 'pending' count in anomaly features.
+
+Q55. What would you change to make this production-ready?
+A:  1. Replace SQLite with PostgreSQL for true concurrent writes
+    2. Add authentication (JWT/OAuth2) on all endpoints
+    3. Add distributed tracing (OpenTelemetry)
+    4. Move LLM scoring to a dedicated microservice
+    5. Add Prometheus metrics endpoint for alerting
+    6. Use Alembic for database migrations
+    7. Add circuit breaker for Redis/RabbitMQ failures
+    8. Containerize with proper secrets management (not .env files)
+
+
+================================================================
+END OF VIVA QUESTIONS
+================================================================
+Total: 55 Questions covering all components and the complete flow.
+================================================================

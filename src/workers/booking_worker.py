@@ -31,7 +31,8 @@ async def run_queue_worker(db_session_factory, engines_map: Dict[str, BookingEng
             pre_filter_result = payload.get('pre_filter_result', 'pass')
 
             try:
-                with db_session_factory() as db:
+                db = db_session_factory()
+                try:
                     resource_id = payload.get('resource_id', '')
                     user_id     = payload.get('user_id', 'anonymous')
                     extra_data  = payload.get('extra_data') or {}
@@ -46,8 +47,10 @@ async def run_queue_worker(db_session_factory, engines_map: Dict[str, BookingEng
                         db.add(FraudScore(booking_id=booking.id, pre_filter_result="pass"))
 
                     db.commit()
+                finally:
+                    db.close()
 
-                await queue_client_instance.async_set_status(message_id, "confirmed", str(booking.id))
+                await queue_client_instance.async_set_status(message_id, "reserved", str(booking.id))
                 await queue_client_instance.async_ack(message_id)
 
             except ValueError as e:
