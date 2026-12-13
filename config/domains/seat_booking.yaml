@@ -1,8 +1,37 @@
 domain_name: seat_booking
 unit_type: seat
+booking_type: seat_based
+display_name: "Concert Hall & Arena Seating"
+description: "Interactive row-and-seat selection with strict single-seat locking, section pricing, and atomic multi-seat holds."
+category: "Entertainment & Events"
 hold_duration_secs: 120
 cancellation_rule: strict_no_refunds  # confirmed bookings cannot be cancelled
 capacity_mode: strict
 overbooking_tolerance_percent: 0.0
 resource_id_regex: "^[A-Z]-[0-9]+$"
 max_capacity: 1
+max_per_user: 10
+payment_required: true
+pricing:
+  currency: USD
+  base_price: 85.0
+  tiers:
+    VIP Front: 150.0
+    Standard Orchestra: 85.0
+    Balcony: 55.0
+seat_layout:
+  rows: ["A", "B", "C", "D", "E", "F", "G", "H"]
+  columns: 12
+  sections:
+    - name: "VIP Front"
+      rows: ["A", "B"]
+      price: 150.0
+      tier: "vip"
+    - name: "Standard Orchestra"
+      rows: ["C", "D", "E", "F"]
+      price: 85.0
+      tier: "standard"
+    - name: "Balcony"
+      rows: ["G", "H"]
+      price: 55.0
+      tier: "balcony"

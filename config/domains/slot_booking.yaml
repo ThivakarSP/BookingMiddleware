@@ -1,8 +1,32 @@
 domain_name: slot_booking
 unit_type: time_slot
+booking_type: slot_based
+display_name: "Expert Consultations & Appointments"
+description: "Calendar time-slot scheduling with provider selection, fixed duration windows, and self-service rescheduling."
+category: "Appointments & Services"
 hold_duration_secs: 120
 cancellation_rule: allowed_24h_prior
 capacity_mode: strict
 overbooking_tolerance_percent: 0.0
 resource_id_regex: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}$"
 max_capacity: 1
+max_per_user: 5
+payment_required: false
+pricing:
+  currency: USD
+  base_price: 60.0
+slot_config:
+  duration_minutes: 30
+  start_hour: 9
+  end_hour: 17
+  timezone: "UTC"
+  providers:
+    - id: "dr_chen"
+      name: "Dr. Maya Chen"
+      specialty: "Architecture Review"
+    - id: "alex_rivera"
+      name: "Alex Rivera"
+      specialty: "System Scalability"
+    - id: "sam_patel"
+      name: "Sam Patel"
+      specialty: "Security & Compliance"

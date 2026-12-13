@@ -1,8 +1,33 @@
 domain_name: capacity_booking
 unit_type: general_admission
+booking_type: capacity_based
+display_name: "Venue Zones & General Admission"
+description: "Zone-based capacity management with configurable overbooking tolerance and multi-guest group passes."
+category: "Venues & Lounges"
 hold_duration_secs: 120
 cancellation_rule: allowed
 capacity_mode: overbooking_allowed
 overbooking_tolerance_percent: 5.0
 resource_id_regex: "^[A-Z0-9_]+$"
 max_capacity: 50
+max_per_user: 10
+payment_required: true
+pricing:
+  currency: USD
+  base_price: 45.0
+resources:
+  - id: "VIP_AREA_1"
+    name: "VIP Lounge Area"
+    description: "Private lounge with priority entry and dedicated bar service"
+    price: 95.0
+    capacity: 50
+  - id: "GENERAL_ADMIT_1"
+    name: "General Admission Floor"
+    description: "Main floor access with open standing and casual seating"
+    price: 45.0
+    capacity: 50
+  - id: "PREMIUM_ZONE"
+    name: "Premium Mezzanine"
+    description: "Elevated mezzanine view with dedicated amenities"
+    price: 70.0
+    capacity: 50

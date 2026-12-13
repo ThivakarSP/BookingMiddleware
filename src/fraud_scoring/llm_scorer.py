@@ -67,15 +67,24 @@ class GeminiFraudScorer:
 
         await _wait_for_rate_limit()
         try:
-            response = await self.client.aio.models.generate_content(
-                model='gemini-2.5-flash',
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    temperature=0.0,
-                    response_mime_type="application/json",
-                    max_output_tokens=256,
-                ),
+            config = types.GenerateContentConfig(
+                temperature=0.0,
+                response_mime_type="application/json",
+                max_output_tokens=256,
             )
+            if hasattr(self.client, "aio") and hasattr(self.client.aio, "models"):
+                response = await self.client.aio.models.generate_content(
+                    model='gemini-2.5-flash',
+                    contents=prompt,
+                    config=config,
+                )
+            else:
+                response = await asyncio.to_thread(
+                    self.client.models.generate_content,
+                    model='gemini-2.5-flash',
+                    contents=prompt,
+                    config=config,
+                )
             text_data = response.text or "{}"
             result = json.loads(text_data)
             return float(result.get("risk_score", 0.0)), result.get("risk_factors", [])

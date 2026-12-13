@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
-from sqlalchemy import String, Integer, Float, DateTime, JSON, ForeignKey, Uuid, UniqueConstraint
+from sqlalchemy import String, Integer, Float, Boolean, DateTime, JSON, ForeignKey, Uuid, UniqueConstraint, text
 from sqlalchemy.orm import declarative_base, Mapped, mapped_column, relationship, validates
 from sqlalchemy.sql import func
 
@@ -27,6 +27,8 @@ class Booking(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     extra_data: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    quantity: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, default=1)
+    idempotency_key: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
 
     @validates('hold_expires_at', 'created_at', 'updated_at')
     def validate_datetime(self, key, value):
@@ -69,3 +71,71 @@ class AnomalyAlert(Base):
     anomaly_type: Mapped[str] = mapped_column(String(100), nullable=False)
     severity: Mapped[str] = mapped_column(String(50), nullable=False)
     details: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+
+
+class User(Base):
+    __tablename__ = 'users'
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    email: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), nullable=False, default='customer')
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    @validates('created_at')
+    def validate_datetime(self, key, value):
+        return ensure_tzaware(value)
+
+
+class Payment(Base):
+    __tablename__ = 'payments'
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    booking_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('bookings.id'), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    amount: Mapped[float] = mapped_column(Float, nullable=False)
+    currency: Mapped[str] = mapped_column(String(10), nullable=False, default='USD')
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default='pending')
+    provider_ref: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    booking = relationship("Booking")
+
+    @validates('created_at')
+    def validate_datetime(self, key, value):
+        return ensure_tzaware(value)
+
+
+class AuditLog(Base):
+    __tablename__ = 'audit_logs'
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    actor_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    actor_role: Mapped[str] = mapped_column(String(32), nullable=False)
+    action: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    target_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    target_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    details: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    @validates('created_at')
+    def validate_datetime(self, key, value):
+        return ensure_tzaware(value)
+
+
+def ensure_schema_updates(engine) -> None:
+    """Safely add new columns to existing SQLite bookings table if missing."""
+    if engine.dialect.name != "sqlite":
+        return
+    with engine.begin() as conn:
+        rows = conn.execute(text("PRAGMA table_info(bookings)")).fetchall()
+        if not rows:
+            return
+        existing_cols = {row[1] for row in rows}
+        if "quantity" not in existing_cols:
+            conn.execute(text("ALTER TABLE bookings ADD COLUMN quantity INTEGER DEFAULT 1"))
+        if "idempotency_key" not in existing_cols:
+            conn.execute(text("ALTER TABLE bookings ADD COLUMN idempotency_key VARCHAR(128)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_bookings_idempotency_key ON bookings (idempotency_key)"))

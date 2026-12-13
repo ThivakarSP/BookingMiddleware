@@ -1,8 +1,36 @@
 domain_name: standing_event
 unit_type: ticket_tier
+booking_type: inventory_based
+display_name: "Festival & Standing Event Passes"
+description: "Tiered ticket inventory allocation with real-time stock counters and atomic quantity reservations."
+category: "Festivals & Passes"
 hold_duration_secs: 120
 cancellation_rule: strict_no_refunds
 capacity_mode: strict
 overbooking_tolerance_percent: 0.0
 resource_id_regex: "^(VIP|GENERAL|EARLYBIRD)$"
 max_capacity: 1000
+max_per_user: 10
+payment_required: true
+pricing:
+  currency: USD
+  base_price: 40.0
+inventory_items:
+  - id: "EARLYBIRD"
+    name: "Early Bird Pass"
+    description: "Limited discounted festival entry pass"
+    price: 40.0
+    total_stock: 1000
+    perks: ["General entry", "Digital wristband"]
+  - id: "GENERAL"
+    name: "General Admission Pass"
+    description: "Standard full-day festival pass"
+    price: 65.0
+    total_stock: 1000
+    perks: ["Full stage access", "Food court access"]
+  - id: "VIP"
+    name: "VIP All-Access Pass"
+    description: "Backstage lounge, fast-track lane, and complimentary drinks"
+    price: 180.0
+    total_stock: 1000
+    perks: ["Fast-track entry", "VIP viewing deck", "Lounge access"]

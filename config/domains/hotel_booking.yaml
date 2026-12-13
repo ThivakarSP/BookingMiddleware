@@ -1,0 +1,51 @@
+domain_name: hotel_booking
+unit_type: room
+booking_type: resource_based
+display_name: "Boutique Hotel & Suites"
+description: "Date-range room reservations with attribute filtering, nightly pricing, and automatic overlap conflict detection."
+category: "Hospitality & Stays"
+hold_duration_secs: 300
+cancellation_rule: allowed
+capacity_mode: strict
+overbooking_tolerance_percent: 0.0
+resource_id_regex: "^ROOM-[A-Z0-9-]+$"
+max_capacity: 1
+max_per_user: 4
+payment_required: true
+pricing:
+  currency: USD
+  base_price: 160.0
+  pricing_unit: "per_night"
+resources:
+  - id: "ROOM-101"
+    name: "Deluxe King Suite"
+    type: "Suite"
+    beds: 1
+    guests: 2
+    floor: 1
+    price_per_night: 180.0
+    amenities: ["King Bed", "City View", "High-Speed Wi-Fi", "Workspace"]
+  - id: "ROOM-102"
+    name: "Garden Queen Room"
+    type: "Standard"
+    beds: 1
+    guests: 2
+    floor: 1
+    price_per_night: 140.0
+    amenities: ["Queen Bed", "Garden Patio", "Espresso Bar"]
+  - id: "ROOM-201"
+    name: "Executive Corner Suite"
+    type: "Executive"
+    beds: 2
+    guests: 4
+    floor: 2
+    price_per_night: 260.0
+    amenities: ["2 Queen Beds", "Panoramic View", "Soaking Tub", "Lounge Access"]
+  - id: "ROOM-202"
+    name: "Penthouse Loft"
+    type: "Penthouse"
+    beds: 2
+    guests: 4
+    floor: 3
+    price_per_night: 390.0
+    amenities: ["King + Sofa Bed", "Private Terrace", "Kitchenette", "Late Checkout"]
