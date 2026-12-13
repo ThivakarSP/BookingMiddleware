@@ -4,10 +4,11 @@ import yaml
 import os
 from typing import Dict, List, Any
 from datetime import datetime, timezone
-from sqlalchemy import select, and_
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from src.data.models import Booking, AnomalyAlert
 from src.anomaly.feature_extractor import extract_features
+from src.engine.state_store import expire_stale_holds
 
 config_path = os.path.join(os.path.dirname(__file__), '../../config/anomaly_rules.yaml')
 with open(config_path, 'r') as f:
@@ -76,33 +77,14 @@ def detect_anomalies(domain: str, features: Dict[str, float]) -> List[Dict[str, 
     return alerts
 
 def _sweep_expired_bookings(db_session_factory):
-    """
-    Background sweeper: marks all pending bookings whose hold has expired
-    as 'expired' in the DB. Uses naive UTC for comparison because SQLite
-    stores datetimes as naive strings (no timezone info).
-    """
+    """Mark expired holds using the shared UTC-aware reservation predicate."""
     try:
         db = db_session_factory()
         try:
-            # SQLite stores hold_expires_at as naive UTC string — compare naive
-            now_naive = datetime.utcnow()
-            from sqlalchemy import update as sa_update
-            from src.data.models import Booking as BookingModel
-            stmt = (
-                sa_update(BookingModel)
-                .where(
-                    and_(
-                        BookingModel.status == 'pending',
-                        BookingModel.hold_expires_at <= now_naive
-                    )
-                )
-                .values(status='expired')
-                .execution_options(synchronize_session='fetch')
-            )
-            result = db.execute(stmt)
-            if result.rowcount:
+            count = expire_stale_holds(db)
+            if count:
                 db.commit()
-                print(f"Expiry sweeper: marked {result.rowcount} booking(s) as expired")
+                print(f"Expiry sweeper: marked {count} booking(s) as expired")
             else:
                 db.rollback()
         finally:
@@ -124,9 +106,8 @@ async def run_anomaly_detector(db_session_factory):
         try:
             db = db_session_factory()
             try:
-                # Strip tzinfo for SQLite comparison (server_default=func.now() is naive)
-                last_naive = last_check_time.replace(tzinfo=None)
-                stmt = select(Booking).where(Booking.created_at >= last_naive)
+                cutoff = last_check_time
+                stmt = select(Booking).where(Booking.created_at >= cutoff)
                 bookings = db.scalars(stmt).all()
                 
                 by_domain = {}
@@ -137,6 +118,8 @@ async def run_anomaly_detector(db_session_factory):
                     
                 all_domains = set(by_domain.keys()) | set(history_windows.keys())
                 
+                from src.gateway.metrics import ALERTS
+                emitted = []
                 for domain in all_domains:
                     domain_bookings = by_domain.get(domain, [])
                     features = extract_features(domain_bookings)
@@ -144,6 +127,7 @@ async def run_anomaly_detector(db_session_factory):
                     alerts = detect_anomalies(domain, features)
                     
                     for a in alerts:
+                        emitted.append((domain, 'high'))
                         db.add(AnomalyAlert(
                             scope=domain,
                             anomaly_type=a["anomaly_type"],
@@ -154,6 +138,8 @@ async def run_anomaly_detector(db_session_factory):
                     update_history(domain, features)
                     
                 db.commit()
+                for labels in emitted:
+                    ALERTS.labels(*labels).inc()
                 last_check_time = now
             finally:
                 db.close()

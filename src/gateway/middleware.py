@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional
 import redis
 import yaml
 from fastapi import HTTPException, Request
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 RATE_LIMIT_STRATEGY = os.getenv("RATE_LIMIT_STRATEGY", "static")
@@ -180,9 +181,12 @@ def _get_effective_limit(
                 )
                 if row is not None and row.current_limit is not None:
                     return int(row.current_limit)
-            except Exception:
-                pass
+            except SQLAlchemyError:
+                db.rollback()
     return default_limit
+
+
+from src.gateway.metrics import LIMIT, REJECTED
 
 
 def enforce_rate_limit(
@@ -191,12 +195,14 @@ def enforce_rate_limit(
     limit: int,
     window_secs: int,
     db: Optional[Session] = None,
+    domain: Optional[str] = None,
 ):
     """
     Atomically increment the counter for this scope/key window.
     Raises HTTP 429 if the limit is exceeded.
     """
     effective_limit = _get_effective_limit(scope, scope_key, limit, db=db)
+    LIMIT.labels(scope, scope_key if scope in {"global", "per_domain"} else "*").set(effective_limit)
     redis_key = f"rl:{scope}:{scope_key}"
 
     pipe = _get_redis().pipeline()
@@ -208,6 +214,7 @@ def enforce_rate_limit(
         _get_redis().expire(redis_key, window_secs)
 
     if count > effective_limit:
+        REJECTED.labels(scope, domain or "all").inc()
         raise HTTPException(
             status_code=429,
             detail=f"Rate limit exceeded for {scope}",
@@ -226,9 +233,9 @@ def rate_limiter(
     user_id = user_id_override or request.headers.get("X-User-Id", "anonymous")
     ip_addr = request.client.host if request.client else "127.0.0.1"
 
-    enforce_rate_limit("global", "global", int(limits.get("global", 1000)), window_secs, db=db)
-    enforce_rate_limit("per_ip", ip_addr, int(limits.get("per_ip", 50)), window_secs, db=db)
-    enforce_rate_limit("per_user", user_id, int(limits.get("per_user", 5)), window_secs, db=db)
+    enforce_rate_limit("global", "global", int(limits.get("global", 1000)), window_secs, db=db, domain=domain)
+    enforce_rate_limit("per_ip", ip_addr, int(limits.get("per_ip", 50)), window_secs, db=db, domain=domain)
+    enforce_rate_limit("per_user", user_id, int(limits.get("per_user", 5)), window_secs, db=db, domain=domain)
 
     if domain:
-        enforce_rate_limit("per_domain", domain, int(limits.get("per_domain", 200)), window_secs, db=db)
+        enforce_rate_limit("per_domain", domain, int(limits.get("per_domain", 200)), window_secs, db=db, domain=domain)

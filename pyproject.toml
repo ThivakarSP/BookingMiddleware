@@ -9,6 +9,9 @@ description = "A generic booking engine serving multiple domains"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
+    "scikit-learn==1.7.2", "numpy", "joblib",
+    "prometheus-client>=0.21,<1",
+    "python-dotenv>=1",
     "fastapi",
     "uvicorn",
     "sqlalchemy",
@@ -28,6 +31,14 @@ dev = [
 postgres = [
     "psycopg[binary]>=3.1"
 ]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src", "src.*"]
+exclude = ["src.*egg-info*"]
+
+[tool.setuptools.package-data]
+"src.fraud_scoring" = ["baseline.joblib"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

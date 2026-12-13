@@ -4,5 +4,9 @@ pre_filter:
     - "bot_user"
   impossible_travel_threshold: 0.1 # mins/km
 
+random_forest:
+  auto_pass_threshold: 0.35
+  auto_cancel_threshold: 0.75
+
 llm_scorer:
   cancel_threshold: 0.8

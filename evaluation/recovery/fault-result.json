@@ -1,0 +1,40 @@
+{
+  "run": "LTC209D4DB07",
+  "phases": [],
+  "faults": {
+    "postgres": {
+      "outage_probe": "500",
+      "worker_restart_required": false,
+      "queued_before_recovery": 0,
+      "restart_to_success_s": 1.404,
+      "outage_to_success_s": 11.644
+    },
+    "worker": {
+      "outage_probe": "200",
+      "worker_restart_required": false,
+      "queued_before_recovery": 8,
+      "restart_to_success_s": 9.091,
+      "outage_to_success_s": 12.132
+    },
+    "rabbitmq": {
+      "outage_probe": "500",
+      "worker_restart_required": true,
+      "queued_before_recovery": 8,
+      "restart_to_success_s": 38.192,
+      "outage_to_success_s": 41.508
+    }
+  },
+  "seat_contention": {
+    "400": 7,
+    "200": 1
+  },
+  "integrity": {
+    "committed": 37,
+    "acknowledged": 37,
+    "queue_messages": 17,
+    "duplicate_keys": 0,
+    "missing_or_wrong_ids": 0,
+    "unacknowledged": 0,
+    "orphan_fraud_scores": 0
+  }
+}

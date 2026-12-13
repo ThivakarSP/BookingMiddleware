@@ -279,6 +279,8 @@ def _save_and_reload_domain(
     with open(filepath, "w") as f:
         yaml.safe_dump(validated.model_dump(exclude_none=True), f, sort_keys=False)
     reloaded = load_domain_config(filepath)
+    from src.gateway.metrics import domain_types
+    domain_types[domain_name] = reloaded.booking_type
     engines[domain_name] = BookingEngine(reloaded)
     return reloaded
 
@@ -527,6 +529,7 @@ async def create_booking_v1(
             return _serialize_booking(existing, config=engines[booking.domain].config)
 
     # Fraud pre-filter
+    extra_data["quantity"] = len(booking.resource_ids) if booking.resource_ids else (booking.quantity if booking.quantity != 1 else extra_data.get("quantity", 1))
     pre_filter_result = fraud_pre_filter.evaluate_pre_filter(user_id, extra_data)
     if pre_filter_result == "block":
         db.add(FraudScore(booking_id=None, pre_filter_result="block"))
@@ -549,6 +552,7 @@ async def create_booking_v1(
         if e.status_code == 429:
             payload = booking.model_dump()
             payload["extra_data"] = extra_data
+            payload["idempotency_key"] = idempotency_key
             payload["user_id"] = user_id
             payload["pre_filter_result"] = pre_filter_result
             if not payload.get("resource_id") and booking.resource_ids:
@@ -586,7 +590,7 @@ async def create_booking_v1(
 
             if pre_filter_result == "flag":
                 for b in created_list:
-                    fpayload = booking.model_dump()
+                    fpayload = dict(booking.model_dump(), extra_data=extra_data)
                     fpayload["resource_id"] = b.resource_id
                     fpayload["user_id"] = user_id
                     fpayload["booking_id"] = str(b.id)
@@ -612,7 +616,7 @@ async def create_booking_v1(
             db.commit()
 
         if pre_filter_result == "flag":
-            fpayload = booking.model_dump()
+            fpayload = dict(booking.model_dump(), extra_data=extra_data)
             fpayload["user_id"] = user_id
             fpayload["booking_id"] = str(new_booking.id)
             await _enqueue_fraud_flag(fpayload, new_booking.id)
@@ -969,15 +973,12 @@ def reschedule_booking_v1(
     db: Session = Depends(get_db),
 ):
     engines = _get_engines(request)
-    booking = state_store.get_booking_for_update(db, booking_id)
+    booking = db.get(Booking, booking_id)
     if not booking:
-        db.rollback()
         raise HTTPException(status_code=404, detail="Booking not found")
-
     _assert_booking_access(booking, current_user)
     domain_engine = engines.get(booking.domain)
     if not domain_engine:
-        db.rollback()
         raise HTTPException(status_code=400, detail="Unknown domain on booking")
 
     try:
@@ -1155,14 +1156,14 @@ async def _safe_queue_depths(queue_names: List[str]) -> Dict[str, int]:
 
 
 async def _build_admin_overview(db: Session, engines: Dict[str, BookingEngine]) -> Dict[str, Any]:
-    now_naive = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     per_domain: Dict[str, Dict[str, int]] = {}
 
     for d in sorted(engines.keys()):
         total = db.query(func.count(Booking.id)).filter(Booking.domain == d).scalar() or 0
         pending = (
             db.query(func.count(Booking.id))
-            .filter(Booking.domain == d, Booking.status == "pending", Booking.hold_expires_at > now_naive)
+            .filter(Booking.domain == d, Booking.status == "pending", Booking.hold_expires_at > now)
             .scalar()
             or 0
         )
@@ -1412,23 +1413,39 @@ def admin_force_confirm(
     db: Session = Depends(get_db),
 ):
     engines = _get_engines(request)
-    booking = state_store.get_booking_for_update(db, booking_id)
+    booking = db.get(Booking, booking_id)
     if not booking:
-        db.rollback()
         raise HTTPException(status_code=404, detail="Booking not found")
-
-    prev_status = booking.status
-    booking.status = "confirmed"
-    _record_audit(
-        db,
-        str(current_admin.id),
-        "admin",
-        "admin_force_confirm",
-        "booking",
-        str(booking.id),
-        {"previous_status": prev_status, "reason": body.reason if body else None},
-    )
-    db.commit()
+    domain_engine = _get_engine_or_404(engines, booking.domain)
+    domain, resource, user_id = booking.domain, booking.resource_id, booking.user_id
+    domain_lock = get_domain_lock(domain) if is_sqlite(db.get_bind()) else nullcontext()
+    with domain_lock:
+        if domain_engine.config.max_per_user is not None:
+            state_store.acquire_scope_lock(db, "user", domain, user_id)
+        state_store.acquire_resource_xact_lock(db, domain, resource)
+        booking = state_store.get_booking_for_update(db, booking_id)
+        if not booking or (booking.domain, booking.resource_id, booking.user_id) != (domain, resource, user_id):
+            raise HTTPException(status_code=409, detail="Booking changed during confirmation")
+        prev_status = booking.status
+        expires = ensure_tzaware(booking.hold_expires_at)
+        active = prev_status == "confirmed" or (prev_status == "pending" and expires and expires > datetime.now(timezone.utc))
+        if not active:
+            quantity = booking.quantity if booking.quantity is not None else 1
+            try:
+                state_store._check_user_limit(db, domain, user_id, quantity, domain_engine.config.max_per_user)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            others = state_store.get_active_bookings(db, domain, resource)
+            dates = booking.extra_data or {}
+            if domain_engine.config.booking_type == "resource_based" and dates.get("start_date") and dates.get("end_date"):
+                others = [b for b in others if state_store.booking_overlaps(b, dates["start_date"], dates["end_date"])]
+            used = sum(b.quantity if b.quantity is not None else 1 for b in others)
+            if used + quantity > domain_engine.strategy.resource_capacity(resource):
+                raise HTTPException(status_code=400, detail="Capacity limit reached")
+        booking.status = "confirmed"
+        _record_audit(db, str(current_admin.id), "admin", "admin_force_confirm", "booking",
+                      str(booking.id), {"previous_status": prev_status, "reason": body.reason if body else None})
+        db.commit()
     cfg = engines[booking.domain].config if booking.domain in engines else None
     return _serialize_booking(booking, config=cfg)
 
@@ -1849,6 +1866,8 @@ def admin_fraud_dashboard(db: Session = Depends(get_db)):
             "id": str(s.id),
             "booking_id": str(s.booking_id) if s.booking_id else None,
             "pre_filter_result": s.pre_filter_result,
+            "ml_score": s.ml_score, "scoring_stage": s.scoring_stage or ("gemini" if s.llm_score is not None else "rules" if s.pre_filter_result != "flag" else "pending"),
+            "ml_details": s.ml_details,
             "llm_score": s.llm_score,
             "llm_reasoning": s.llm_reasoning,
             "scored_at": ensure_tzaware(s.scored_at).isoformat() if s.scored_at else None,
@@ -1876,7 +1895,7 @@ def admin_fraud_dashboard(db: Session = Depends(get_db)):
         "alerts": alerts_list,
         "anomaly_alerts": alerts_list,
         "rules": rules,
-        "thresholds": rules.get("llm_scorer", {}),
+        "thresholds": {**rules.get("llm_scorer", {}), **rules.get("random_forest", {})},
         "blacklist": blacklist_list,
         "blacklisted_users": blacklist_list,
     }

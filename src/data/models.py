@@ -13,7 +13,7 @@ def ensure_tzaware(dt: Optional[datetime]) -> Optional[datetime]:
         return None
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
-    return dt
+    return dt.astimezone(timezone.utc)
 
 class Booking(Base):
     __tablename__ = 'bookings'
@@ -55,12 +55,22 @@ class FraudScore(Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     booking_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey('bookings.id'), nullable=True, index=True)
     pre_filter_result: Mapped[str] = mapped_column(String(50), nullable=False)
+    ml_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    scoring_stage: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    ml_details: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     llm_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     llm_reasoning: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     scored_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     
     booking = relationship("Booking")
+
+class LegacyFraudBookingReference(Base):
+    __tablename__ = "legacy_fraud_booking_references"
+
+    fraud_score_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("fraud_scores.id"), primary_key=True)
+    original_booking_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+
 
 class AnomalyAlert(Base):
     __tablename__ = 'anomaly_alerts'
@@ -130,6 +140,10 @@ def ensure_schema_updates(engine) -> None:
     if engine.dialect.name != "sqlite":
         return
     with engine.begin() as conn:
+        fraud_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(fraud_scores)"))}
+        for name, kind in (("ml_score", "FLOAT"), ("scoring_stage", "VARCHAR(32)"), ("ml_details", "JSON")):
+            if fraud_cols and name not in fraud_cols:
+                conn.execute(text(f"ALTER TABLE fraud_scores ADD COLUMN {name} {kind}"))
         rows = conn.execute(text("PRAGMA table_info(bookings)")).fetchall()
         if not rows:
             return

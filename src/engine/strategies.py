@@ -41,6 +41,9 @@ class BookingStrategy(ABC):
             cap += int(cap * (self.config.overbooking_tolerance_percent / 100.0))
         return cap
 
+    def resource_capacity(self, resource_id: str) -> int:
+        return self._effective_capacity()
+
     def _validate_resource_id(self, resource_id: str) -> None:
         if not re.match(self.config.resource_id_regex, resource_id):
             raise ValueError(f"Invalid resource_id format for domain {self.config.domain_name}")
@@ -64,6 +67,7 @@ class BookingStrategy(ABC):
     ) -> Optional[Booking]:
         if not idempotency_key:
             return None
+        state_store.acquire_scope_lock(session, "idempotency", self.config.domain_name, idempotency_key)
         existing = state_store.get_by_idempotency_key(
             session, self.config.domain_name, idempotency_key
         )
@@ -203,6 +207,13 @@ class SeatBasedStrategy(BookingStrategy):
             self._validate_resource_id(rid)
 
         max_allowed = self._effective_capacity()
+        if idempotency_key:
+            replay = {rid: self._check_idempotency(session, f"{idempotency_key}:{rid}")
+                      for rid in sorted(set(resource_ids))}
+            if any(replay.values()):
+                if not all(replay.values()):
+                    raise ValueError("Incomplete batch replay")
+                return [replay[rid] for rid in resource_ids]
         expires_at = self._new_hold_expiry()
         base_extra = dict(extra_data or {})
 
@@ -291,7 +302,7 @@ class SeatBasedStrategy(BookingStrategy):
 class CapacityBasedStrategy(BookingStrategy):
     """Zone/GA capacity strategy supporting quantity & overbooking tolerance."""
 
-    def _resource_capacity(self, resource_id: str) -> int:
+    def resource_capacity(self, resource_id: str) -> int:
         for res in self.config.resources or []:
             if res.get("id") == resource_id and res.get("capacity") is not None:
                 return self._effective_capacity(int(res["capacity"]))
@@ -312,7 +323,7 @@ class CapacityBasedStrategy(BookingStrategy):
 
         self._validate_resource_id(resource_id)
         qty = self._resolve_quantity(quantity, extra_data)
-        max_allowed = self._resource_capacity(resource_id)
+        max_allowed = self.resource_capacity(resource_id)
 
         new_booking = Booking(
             domain=self.config.domain_name,
@@ -383,7 +394,7 @@ class CapacityBasedStrategy(BookingStrategy):
 class InventoryBasedStrategy(BookingStrategy):
     """Tiered/SKU inventory allocation strategy with atomic quantity deduction."""
 
-    def _item_stock(self, resource_id: str) -> int:
+    def resource_capacity(self, resource_id: str) -> int:
         for item in self.config.inventory_items or []:
             if item.get("id") == resource_id and item.get("total_stock") is not None:
                 return self._effective_capacity(int(item["total_stock"]))
@@ -404,7 +415,7 @@ class InventoryBasedStrategy(BookingStrategy):
 
         self._validate_resource_id(resource_id)
         qty = self._resolve_quantity(quantity, extra_data)
-        max_allowed = self._item_stock(resource_id)
+        max_allowed = self.resource_capacity(resource_id)
 
         new_booking = Booking(
             domain=self.config.domain_name,

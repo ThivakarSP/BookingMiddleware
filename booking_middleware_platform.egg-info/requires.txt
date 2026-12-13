@@ -1,0 +1,17 @@
+python-dotenv>=1
+fastapi
+uvicorn
+sqlalchemy
+alembic
+pydantic
+pyyaml
+google-genai
+aio-pika>=9.4
+redis>=5.0
+
+[dev]
+pytest
+pytest-asyncio
+
+[postgres]
+psycopg[binary]>=3.1

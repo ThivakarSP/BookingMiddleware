@@ -1,20 +1,16 @@
 import asyncio
-from sqlalchemy.exc import SQLAlchemyError
+from src.gateway.metrics import PROCESSED
+from src.engine.state_store import get_booking_for_update
 from src.data.queue_client import queue_client_instance
-from src.data.models import FraudScore, Booking
+from src.data.models import FraudScore
 from src.fraud_scoring.llm_scorer import scorer_instance
+from src.fraud_scoring.ml_scorer import adjudicate
+from datetime import datetime, timezone
 from src.engine.booking_engine import BookingEngine
 from typing import Dict
-import yaml
-import os
 import uuid
 
-config_path = os.path.join(os.path.dirname(__file__), '../../config/fraud_rules.yaml')
-with open(config_path, 'r') as f:
-    RULES = yaml.safe_load(f)
-
-MAX_RETRIES      = 3
-CANCEL_THRESHOLD = RULES['llm_scorer']['cancel_threshold']
+MAX_RETRIES = 3
 
 
 async def run_fraud_worker(db_session_factory, engines_map: Dict[str, BookingEngine]):
@@ -38,34 +34,41 @@ async def run_fraud_worker(db_session_factory, engines_map: Dict[str, BookingEng
             continue
 
         try:
-            score, factors = await scorer_instance.evaluate_fraud_risk(domain, user_id, extra_data)
+            extra_data = dict(extra_data, resource_id=payload.get("resource_id"))
+            score, effects, stage, llm_score, factors, cancel = await adjudicate(
+                domain, user_id, extra_data, scorer_instance)
 
             db = db_session_factory()
             try:
                 fs = FraudScore(
                     booking_id=uuid.UUID(booking_id),
                     pre_filter_result="flag",
-                    llm_score=score,
+                    ml_score=score, scoring_stage=stage, scored_at=datetime.now(timezone.utc),
+                    ml_details={"raw_probability_contributions": effects, "decision": "cancel" if cancel else "pass"},
+                    llm_score=llm_score,
                     llm_reasoning=", ".join(factors)
                 )
                 db.add(fs)
 
-                if score >= CANCEL_THRESHOLD:
-                    engine = engines_map.get(domain)
-                    if engine:
-                        try:
-                            engine.cancel(db, uuid.UUID(booking_id))
-                        except ValueError:
-                            pass
+                if cancel:
+                    booking = get_booking_for_update(db, uuid.UUID(booking_id))
+                    if booking is None or booking.domain != domain:
+                        raise ValueError("Fraud message does not match a booking")
+                    # Fraud intervention can revoke a confirmed reservation independently
+                    # of the customer's voluntary cancellation policy.
+                    if booking.status in ("pending", "confirmed"):
+                        booking.status = "cancelled"
 
                 db.commit()
             finally:
                 db.close()
 
             await queue_client_instance.async_ack(message_id)
+            PROCESSED.labels('fraud_scoring', 'evaluated').inc()
 
         except Exception as e:
             err_str = str(e)
+            PROCESSED.labels('fraud_scoring', 'retry' if msg.retry_count < MAX_RETRIES or '429' in err_str or 'RESOURCE_EXHAUSTED' in err_str else 'failed').inc()
             if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
                 # Quota error — requeue without burning retry_count
                 print(f"Fraud worker: LLM quota hit for {message_id}, requeueing")
@@ -74,5 +77,5 @@ async def run_fraud_worker(db_session_factory, engines_map: Dict[str, BookingEng
                 print(f"Fraud worker: max retries for {message_id}, dropping")
                 await queue_client_instance.async_ack(message_id)
             else:
-                print(f"Fraud worker error for {message_id}: {e}")
+                print(f"Fraud worker error for {message_id}: {type(e).__name__}")
                 await queue_client_instance.async_nack_and_requeue("fraud_scoring", message_id)

@@ -75,7 +75,7 @@ export function FraudPage({ streamTick, streamStatus, onMeta }) {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <StatCard label="Fraud Evaluations" value={fmtNumber(fraudScores.length)} />
         <StatCard label="Stage 1 Blocked" value={fmtNumber(blockedCount)} tone="rose" sublabel="Pre-filter reject (403)" />
-        <StatCard label="Stage 2 Flagged" value={fmtNumber(flaggedCount)} tone="amber" sublabel={`Auto-cancel >= ${thresholds.cancel_threshold ?? 0.8}`} />
+        <StatCard label="Rule Flags" value={fmtNumber(flaggedCount)} tone="amber" sublabel={`RF auto-cancel ≥ ${thresholds.auto_cancel_threshold ?? 0.75}`} />
         <StatCard label="Anomaly Alerts" value={fmtNumber(alerts.length)} tone={alerts.length > 0 ? 'amber' : 'emerald'} />
       </div>
 
@@ -178,7 +178,7 @@ export function FraudPage({ streamTick, streamStatus, onMeta }) {
         </Panel>
       </div>
 
-      <Panel title="Fraud Scoring Pipeline Log" subtitle="Stage 1 pre-filter + Stage 2 Gemini LLM evaluations" bodyClassName="p-0">
+      <Panel title="Fraud Scoring Pipeline Log" subtitle="Rules, Random Forest and Gemini decisions" bodyClassName="p-0">
         <DataTable
           columns={[
             {
@@ -192,6 +192,10 @@ export function FraudPage({ streamTick, streamStatus, onMeta }) {
               sortable: true,
               render: (r) => <StatusBadge status={r.pre_filter_result} />,
             },
+            {
+              key: 'ml_score', header: 'Random Forest', render: (r) => r.ml_score?.toFixed(3) ?? '—',
+            },
+            { key: 'scoring_stage', header: 'Decision stage' },
             {
               key: 'llm_score',
               header: 'LLM Score',

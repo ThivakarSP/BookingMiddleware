@@ -1,0 +1,18 @@
+{
+  "run": "LTF6CC37B596",
+  "phases": [
+    {
+      "label": "sustained receipt audit",
+      "seconds": 90.01,
+      "concurrency": 4,
+      "counts": {
+        "200": 1800
+      },
+      "committed_rps": 20.0,
+      "p50_ms": 108.24,
+      "p95_ms": 165.26,
+      "p99_ms": 210.02
+    }
+  ],
+  "faults": {}
+}

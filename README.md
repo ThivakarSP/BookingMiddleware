@@ -304,3 +304,17 @@ Both suites use Node's built-in test runner (`node --test tests`) to verify toke
 `.github/workflows/ci.yml` runs on pushes and pull requests to `main`:
 - **Backend**: `python -m compileall -q src`, `alembic upgrade head` on SQLite, and `pytest tests/`
 - **Frontend**: `npm test` and `npm run build` for both `apps/customer` and `apps/admin`
+
+## Prometheus and Grafana
+
+Start the containerized platform and monitoring services from the repository root:
+
+```powershell
+docker compose up -d --build api worker prometheus grafana
+```
+
+[Prometheus](http://localhost:9090) scrapes the API at `api:8000/metrics` and the standalone worker at `worker:9101/metrics` every 15 seconds. [Grafana](http://localhost:3000) provisions the Booking Prometheus datasource and **Adaptive Booking Middleware Overview** dashboard at startup. Initial local Grafana credentials are `admin` / `admin`. Set `GRAFANA_ADMIN_USER` and `GRAFANA_ADMIN_PASSWORD` before first startup for a deployment. Both monitoring UIs bind to loopback on the host.
+
+For the Docker Desktop host API on port 8001 with embedded workers, set `$env:PROMETHEUS_CONFIG='./monitoring/prometheus/host.yml'` in PowerShell and run `docker compose up -d prometheus grafana`.
+
+Each process exports its own counters. Embedded workers share the API registry. The scrape handler reads memory only. Queue depth samples come from RabbitMQ queue declarations during worker polls. Active holds are unexpired pending booking rows sampled by the sweeper. These gauges retain the last observation during dependency outages. Latency measures time to response headers, including streaming endpoints. The five-minute conversion panel compares confirmation and new-hold flow rates across the same window. User IDs, IP addresses, and concrete booking URLs are excluded from metric labels.

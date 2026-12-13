@@ -58,6 +58,7 @@ def create_db_engine(url: Optional[str] = None) -> Engine:
     return create_engine(
         target_url,
         pool_pre_ping=True,
+        hide_parameters=True,
     )
 
 

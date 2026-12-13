@@ -7,6 +7,8 @@ import signal
 import time
 from typing import Dict
 
+from prometheus_client import start_http_server
+from src.gateway import metrics
 from src.anomaly.detector import run_anomaly_detector
 from src.concurrency_controller.controller import run_controller_loop
 from src.data.database import SessionLocal, engine
@@ -35,6 +37,7 @@ async def run_hold_expiration_sweeper(db_session_factory, interval_secs: int = 1
             try:
                 state_store.expire_stale_holds(db)
                 db.commit()
+                metrics.sample_holds(db)
             finally:
                 db.close()
         except asyncio.CancelledError:
@@ -65,8 +68,9 @@ async def run_worker_heartbeat(worker_count: int, interval_secs: int = 5, ttl_se
 
 async def run_workers_forever() -> None:
     """Start and supervise all background workers until SIGINT/SIGTERM."""
-    Base.metadata.create_all(bind=engine)
-    ensure_schema_updates(engine)
+    if engine.dialect.name == 'sqlite':
+        Base.metadata.create_all(bind=engine)
+        ensure_schema_updates(engine)
 
     queue_client_instance._connection = None
     queue_client_instance._publish_channel = None
@@ -74,6 +78,8 @@ async def run_workers_forever() -> None:
     queue_client_instance._redis_async = None
 
     engines = load_engines()
+    metrics.domain_types.update({name: service.config.booking_type for name, service in engines.items()})
+    server, _ = start_http_server(int(os.getenv('WORKER_METRICS_PORT', '9101')), registry=metrics.REGISTRY)
     worker_count = max(1, int(os.getenv("WORKER_COUNT", "2")))
 
     stop_event = asyncio.Event()
@@ -107,6 +113,8 @@ async def run_workers_forever() -> None:
     try:
         await stop_event.wait()
     finally:
+        server.shutdown()
+        server.server_close()
         print("Shutting down standalone worker...")
         for task in tasks:
             task.cancel()

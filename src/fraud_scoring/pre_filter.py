@@ -97,6 +97,9 @@ def evaluate_pre_filter(
     """
     extra = extra_data if extra_data is not None else {}
 
+    extra.pop("_auto_flags", None)
+    extra["_hour"] = _utc_now(now).hour
+
     # 1. Blacklist check
     if user_id in RULES['pre_filter']['blacklisted_users']:
         return 'block'

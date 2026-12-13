@@ -45,6 +45,8 @@ class MetricsAccumulator:
                 self._busy_seconds += max(0.0, now - state["changed_at"])
             state["busy"] = bool(busy)
             state["changed_at"] = now
+            from src.gateway.metrics import UTIL
+            UTIL.set(100 * sum(w['busy'] for w in self._workers.values()) / len(self._workers))
 
     def extract_worker_utilization(self) -> float:
         now = time.monotonic()

@@ -1,0 +1,17 @@
+{
+  "phase": {
+    "label": "sustained receipt audit",
+    "seconds": 90.01,
+    "concurrency": 4,
+    "counts": {
+      "200": 1800
+    },
+    "committed_rps": 20.0,
+    "p50_ms": 108.24,
+    "p95_ms": 165.26,
+    "p99_ms": 210.02
+  },
+  "matched_before": 1800,
+  "matched_after": 1800,
+  "restart_to_full_row_verification_s": 2.253
+}

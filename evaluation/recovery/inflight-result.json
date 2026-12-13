@@ -1,0 +1,6 @@
+{
+  "blocked_worker_observed": true,
+  "redelivered": true,
+  "committed_rows": 1,
+  "restart_to_reserved_s": 7.469
+}

@@ -14,6 +14,7 @@ import os
 
 import redis.asyncio as aioredis
 
+from src.gateway.metrics import LIMIT
 from src.concurrency_controller import policy, signal_collector
 
 RATE_LIMIT_STRATEGY = os.getenv("RATE_LIMIT_STRATEGY", "static")
@@ -82,6 +83,7 @@ async def run_controller_loop(db_session_factory):
                     new_limit = policy.calculate_new_limit(int(current), signals, scope)
                     if new_limit != int(current):
                         await r.set(key, new_limit)
+                    LIMIT.labels(scope, parts[3]).set(new_limit)
 
         except Exception as e:
             print(f"Controller loop error: {e}")

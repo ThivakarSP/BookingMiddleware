@@ -53,7 +53,7 @@ class GeminiFraudScorer:
 
     async def evaluate_fraud_risk(self, domain: str, user_id: str, extra_data: dict) -> Tuple[float, List[str]]:
         if not self.client:
-            return 0.0, ["Mock score (No GEMINI_API_KEY)"]
+            raise RuntimeError("Gemini credentials unavailable")
 
         prompt = (
             f"Analyze this booking for fraud risk.\n"
@@ -87,7 +87,10 @@ class GeminiFraudScorer:
                 )
             text_data = response.text or "{}"
             result = json.loads(text_data)
-            return float(result.get("risk_score", 0.0)), result.get("risk_factors", [])
+            score = float(result["risk_score"])
+            if not 0 <= score <= 1:
+                raise ValueError("Invalid Gemini probability")
+            return score, result["risk_factors"]
         except Exception as exc:
             if "429" in str(exc) or "RESOURCE_EXHAUSTED" in str(exc):
                 delay = _parse_retry_delay(exc)

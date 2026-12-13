@@ -1,4 +1,5 @@
 import asyncio
+from src.gateway.metrics import PROCESSED
 from typing import Dict, Any
 from sqlalchemy.exc import SQLAlchemyError
 from src.concurrency_controller.signal_collector import accumulator
@@ -36,44 +37,53 @@ async def run_queue_worker(db_session_factory, engines_map: Dict[str, BookingEng
 
                 try:
                     booking_id = ""
-                    should_enqueue_fraud = False
-                    fpayload = None
+                    flagged = []
                     db = db_session_factory()
                     try:
                         resource_id = payload.get('resource_id', '')
                         user_id     = payload.get('user_id', 'anonymous')
                         extra_data  = payload.get('extra_data') or {}
 
-                        booking = engine.reserve(db, resource_id, user_id, extra_data)
-                        booking_id = str(booking.id)
-
-                        if pre_filter_result == 'flag':
-                            should_enqueue_fraud = True
-                            fpayload = payload.copy()
-                            fpayload['booking_id'] = booking_id
+                        key = payload.get("idempotency_key") or f"queue-{message_id}"
+                        if payload.get("resource_ids"):
+                            bookings = engine.reserve_batch(db, payload["resource_ids"], user_id, extra_data, key)
                         else:
-                            db.add(FraudScore(booking_id=booking.id, pre_filter_result="pass"))
+                            bookings = [engine.reserve(db, resource_id, user_id, extra_data,
+                                                       quantity=payload.get("quantity", 1), idempotency_key=key)]
+                        booking_id = str(bookings[0].id)
+                        for booking in bookings:
+                            if pre_filter_result == 'flag':
+                                flagged.append(dict(payload, booking_id=str(booking.id), resource_id=booking.resource_id))
+                            else:
+                                db.add(FraudScore(booking_id=booking.id, pre_filter_result="pass"))
 
                         db.commit()
+                    except Exception:
+                        db.rollback()
+                        raise
                     finally:
                         db.close()
 
-                    if should_enqueue_fraud and fpayload is not None:
+                    for fpayload in flagged:
                         await queue_client_instance.async_enqueue('fraud_scoring', fpayload)
 
+                    PROCESSED.labels(domain, 'reserved').inc()
                     await queue_client_instance.async_set_status(message_id, "reserved", booking_id)
                     await queue_client_instance.async_ack(message_id)
 
                 except ValueError as e:
+                    PROCESSED.labels(domain, 'rejected').inc()
                     await queue_client_instance.async_set_status(message_id, f"failed: {e}")
                     await queue_client_instance.async_ack(message_id)
                 except SQLAlchemyError:
+                    PROCESSED.labels(domain, 'failed' if msg.retry_count >= MAX_RETRIES else 'retry').inc()
                     if msg.retry_count >= MAX_RETRIES:
                         await queue_client_instance.async_set_status(message_id, "failed: max retries exceeded")
                         await queue_client_instance.async_ack(message_id)
                     else:
                         await queue_client_instance.async_nack_and_requeue(domain, message_id)
                 except Exception as e:
+                    PROCESSED.labels(domain, 'failed').inc()
                     await queue_client_instance.async_set_status(message_id, f"failed: unexpected error {e}")
                     await queue_client_instance.async_ack(message_id)
             finally:

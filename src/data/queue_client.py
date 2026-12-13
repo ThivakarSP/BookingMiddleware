@@ -119,13 +119,19 @@ class QueueClient:
 
     async def async_enqueue(self, queue_name: str,
                              payload: Dict[str, Any]) -> str:
-        message_id = str(uuid.uuid4())
+        return await self._publish(queue_name, payload, str(uuid.uuid4()), 0)
+
+    async def _publish(self, queue_name, payload, message_id, retry_count):
         ch  = await self._get_publish_channel()
         await self._declare(ch, queue_name)
 
         body = json.dumps({**payload,
                            "_message_id":  message_id,
-                           "_retry_count": 0}).encode()
+                           "_retry_count": retry_count}).encode()
+
+        r = await self._aredis()
+        await r.hset(f"mq:status:{message_id}", mapping={"status": "queued", "booking_id": ""})
+        await r.expire(f"mq:status:{message_id}", STATUS_TTL_SECS)
 
         await ch.default_exchange.publish(
             aio_pika.Message(
@@ -136,11 +142,6 @@ class QueueClient:
             routing_key=queue_name,
         )
 
-        r = await self._aredis()
-        await r.hset(f"mq:status:{message_id}",
-                     mapping={"status": "queued", "booking_id": ""})
-        await r.expire(f"mq:status:{message_id}", STATUS_TTL_SECS)
-
         # Track known queue names for get_total_depth
         await r.sadd("mq:known_queues", queue_name)
         return message_id
@@ -149,6 +150,8 @@ class QueueClient:
         ch    = await self._get_consume_channel()
         queue = await self._declare(ch, queue_name)
 
+        from src.gateway.metrics import DEPTH
+        DEPTH.labels(queue_name).set(queue.declaration_result.message_count)
         raw = await queue.get(no_ack=False, fail=False)
         if raw is None:
             return None
@@ -176,25 +179,24 @@ class QueueClient:
         if not msg:
             return
         msg.retry_count += 1
-        if msg._raw:
-            await msg._raw.nack(requeue=False)   # DLX handles routing
-        # Re-publish with updated retry count so workers can check it
-        await self.async_enqueue(
-            queue_name,
-            {**msg.payload, "_retry_count": msg.retry_count}
-        )
+        await self._republish(queue_name, msg)
 
     async def async_requeue_no_retry(self, queue_name: str, message_id: str):
         """Requeue without incrementing retry_count. Used for transient quota errors."""
         msg = self._in_flight.pop(message_id, None)
         if not msg:
             return
+        await self._republish(queue_name, msg)
+
+    async def _republish(self, queue_name, msg):
+        try:
+            await self._publish(queue_name, msg.payload, msg.message_id, msg.retry_count)
+        except Exception:
+            if msg._raw:
+                await msg._raw.nack(requeue=True)
+            raise
         if msg._raw:
-            await msg._raw.nack(requeue=False)
-        await self.async_enqueue(
-            queue_name,
-            {**msg.payload, "_retry_count": msg.retry_count}
-        )
+            await msg._raw.ack()
 
     async def async_set_status(self, message_id: str, status: str,
                                 booking_id: Optional[str] = None):

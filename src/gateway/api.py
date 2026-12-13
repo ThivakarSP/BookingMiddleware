@@ -1,6 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager, nullcontext
-from datetime import datetime
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import time
@@ -10,6 +10,9 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from fastapi.responses import Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from src.gateway import metrics
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -48,16 +51,20 @@ set_session_factory(SessionLocal)
 
 class MetricsMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
-        start_time = time.time()
+        if request.url.path == "/metrics":
+            return await call_next(request)
+        start_time = time.perf_counter()
+        status = 500
         try:
             response = await call_next(request)
-            is_error = response.status_code >= 500
-        except Exception:
-            is_error = True
-            raise
+            status = response.status_code
         finally:
-            latency_ms = (time.time() - start_time) * 1000.0
-            accumulator.record_request(latency_ms, is_error)
+            elapsed = time.perf_counter() - start_time
+            route = getattr(request.scope.get("route"), "path", "unmatched")
+            method = request.method if request.method in {"GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS"} else "OTHER"
+            metrics.HTTP.labels(method, route, str(status)).inc()
+            metrics.LATENCY.labels(method, route).observe(elapsed)
+            accumulator.record_request(elapsed * 1000, status >= 500)
         return response
 
 
@@ -66,14 +73,16 @@ ENGINES = {}
 config_dir = Path("config/domains")
 for filepath in sorted(config_dir.glob("*.yaml")):
     config = load_domain_config(filepath)
+    metrics.domain_types[config.domain_name] = config.booking_type
     ENGINES[config.domain_name] = BookingEngine(config)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     validate_jwt_configuration()
-    Base.metadata.create_all(bind=engine)
-    ensure_schema_updates(engine)
+    if is_sqlite(engine):
+        Base.metadata.create_all(bind=engine)
+        ensure_schema_updates(engine)
 
     # Reset any cached async connections so lifespan/workers bind to the active loop
     queue_client_instance._connection = None
@@ -134,6 +143,10 @@ async def lifespan(app: FastAPI):
             task.cancel()
         if all_tasks:
             await asyncio.gather(*all_tasks, return_exceptions=True)
+        if queue_client_instance._connection and not queue_client_instance._connection.is_closed:
+            await queue_client_instance._connection.close()
+        if queue_client_instance._redis_async is not None:
+            await queue_client_instance._redis_async.aclose()
 
 
 app = FastAPI(title="Booking Middleware Platform", lifespan=lifespan)
@@ -150,6 +163,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(MetricsMiddleware)
+
+
+@app.get("/metrics", include_in_schema=False)
+def prometheus_metrics():
+    return Response(generate_latest(metrics.REGISTRY), headers={"Content-Type": CONTENT_TYPE_LATEST})
 
 
 @app.exception_handler(Exception)
@@ -186,6 +204,9 @@ async def reserve(booking: BookingRequest, request: Request, db: Session = Depen
 
     # 2. Fraud pre-filter (sync, fast — no network calls)
     from src.fraud_scoring.pre_filter import evaluate_pre_filter
+    booking.extra_data = dict(booking.extra_data or {})
+    if booking.quantity != 1:
+        booking.extra_data['quantity'] = booking.quantity
     pre_filter_result = evaluate_pre_filter(user_id, booking.extra_data)
 
     if pre_filter_result == "block":
@@ -327,7 +348,7 @@ def cancel(booking_id: uuid.UUID, request: Request, db: Session = Depends(get_db
 @app.get("/admin/stats", dependencies=[Depends(require_admin)])
 def admin_stats(db: Session = Depends(get_db)):
     """Aggregated booking stats per domain + system-wide counts."""
-    now_naive = datetime.utcnow()
+    now = datetime.now(timezone.utc)
 
     domains = list(ENGINES.keys())
     per_domain = {}
@@ -338,7 +359,7 @@ def admin_stats(db: Session = Depends(get_db)):
             .filter(
                 Booking.domain == d,
                 Booking.status == "pending",
-                Booking.hold_expires_at > now_naive,
+                Booking.hold_expires_at > now,
             )
             .scalar()
             or 0

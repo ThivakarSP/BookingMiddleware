@@ -1,0 +1,8 @@
+# Keep the real limiter enabled. Distinct users drive direct transactions;
+# repeat a single actor to exercise the queue deliberately.
+window_secs: 60
+limits:
+  global: 100000
+  per_domain: 100000
+  per_ip: 100000
+  per_user: 1

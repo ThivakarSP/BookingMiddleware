@@ -9,7 +9,7 @@ services:
     ports:
       - "5432:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres16_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-booking} -d ${POSTGRES_DB:-booking_middleware}"]
       interval: 5s
@@ -47,9 +47,9 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://booking:booking@postgres:5432/booking_middleware}
+      DATABASE_URL: ${CONTAINER_DATABASE_URL:-postgresql+psycopg://booking:booking@postgres:5432/booking_middleware}
     volumes:
-      - .:/app
+      - ./config:/app/config
     working_dir: /app
     command: alembic upgrade head
     depends_on:
@@ -61,16 +61,16 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
-      - "8000:8000"
+      - "${API_PORT:-8000}:8000"
     env_file:
       - .env
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://booking:booking@postgres:5432/booking_middleware}
-      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
-      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: ${CONTAINER_DATABASE_URL:-postgresql+psycopg://booking:booking@postgres:5432/booking_middleware}
+      RABBITMQ_URL: ${CONTAINER_RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672/}
+      REDIS_URL: ${CONTAINER_REDIS_URL:-redis://redis:6379/0}
       EMBEDDED_WORKERS: "false"
     volumes:
-      - .:/app
+      - ./config:/app/config
     working_dir: /app
     command: uvicorn src.gateway.api:app --host 0.0.0.0 --port 8000
     depends_on:
@@ -90,12 +90,12 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://booking:booking@postgres:5432/booking_middleware}
-      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
-      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: ${CONTAINER_DATABASE_URL:-postgresql+psycopg://booking:booking@postgres:5432/booking_middleware}
+      RABBITMQ_URL: ${CONTAINER_RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672/}
+      REDIS_URL: ${CONTAINER_REDIS_URL:-redis://redis:6379/0}
       WORKER_COUNT: ${WORKER_COUNT:-2}
     volumes:
-      - .:/app
+      - ./config:/app/config
     working_dir: /app
     command: python -m src.workers.main
     depends_on:
@@ -108,5 +108,27 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ${PROMETHEUS_CONFIG:-./monitoring/prometheus/prometheus.yml}:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+
 volumes:
-  postgres_data:
+  grafana_data:
+  prometheus_data:
+  postgres16_data:

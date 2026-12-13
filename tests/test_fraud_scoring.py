@@ -75,3 +75,63 @@ def test_tz_offset_mins_adjusts_odd_hour():
     result_night_local = evaluate_pre_filter("tz_user_2", extra_night, now=DAYTIME_UTC)
     assert result_night_local == "flag"
     assert "odd_hour" in extra_night.get("_auto_flags", [])
+
+
+def test_forest_roundtrip_matches_sklearn(tmp_path):
+    from src.fraud_scoring.ml_scorer import baseline, features, RandomForestFraudScorer
+    model = baseline()
+    ctx = ("seat_booking", "one", {"bulk_order": True, "quantity": 2})
+    raw = model.forest.predict_proba([features(*ctx)])[:, 1:2]
+    expected = model.calibrator.predict_proba(raw)[0, 1]
+    file = tmp_path / "model.joblib"
+    model.save(file)
+    score, effects = RandomForestFraudScorer.load(file).score(*ctx)
+    assert score == pytest.approx(expected)
+    assert effects and len(effects) <= 4
+
+
+@pytest.mark.parametrize("prob,expected,calls", [(.35, False, 0), (.75, True, 0), (.5, True, 1)])
+@pytest.mark.asyncio
+async def test_hybrid_boundaries(monkeypatch, prob, expected, calls):
+    from unittest.mock import Mock, AsyncMock
+    from src.fraud_scoring import ml_scorer
+    model = Mock()
+    model.score.return_value = (prob, {})
+    monkeypatch.setattr(ml_scorer, "baseline", lambda: model)
+    llm = Mock()
+    llm.evaluate_fraud_risk = AsyncMock(return_value=(.9, ["review"]))
+    result = await ml_scorer.adjudicate("seat_booking", "user", {}, llm)
+    assert result[-1] is expected
+    assert llm.evaluate_fraud_risk.await_count == calls
+
+
+@pytest.mark.asyncio
+async def test_worker_persists_forest_and_cancels(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+    from src.data.models import Base, Booking, FraudScore
+    from src.engine.booking_engine import BookingEngine
+    from src.engine.config_loader import load_domain_config
+    from src.workers import fraud_worker as worker
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    service = BookingEngine(load_domain_config("config/domains/seat_booking.yaml"))
+    with sessions.begin() as db:
+        bid = service.reserve(db, "A-1", "sample").id
+    msg = SimpleNamespace(payload=dict(domain="seat_booking", booking_id=str(bid), user_id="sample",
+                          extra_data={"bulk_order": True}), message_id="sample", retry_count=0)
+    monkeypatch.setattr(worker.queue_client_instance, "async_dequeue", AsyncMock(side_effect=[msg, asyncio.CancelledError()]))
+    ack = AsyncMock()
+    monkeypatch.setattr(worker.queue_client_instance, "async_ack", ack)
+    with pytest.raises(asyncio.CancelledError):
+        await worker.run_fraud_worker(sessions, {"seat_booking": service})
+    with sessions() as db:
+        result = db.scalars(select(FraudScore)).one()
+        assert result.ml_score >= .75 and result.scoring_stage == "random_forest"
+        assert result.llm_score is None and db.get(Booking, bid).status == "cancelled"
+    ack.assert_awaited_once_with("sample")

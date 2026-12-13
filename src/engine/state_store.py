@@ -36,6 +36,12 @@ def dates_overlap(start_a: str, end_a: str, start_b: str, end_b: str) -> bool:
     return s1 < e2 and s2 < e1
 
 
+def booking_overlaps(booking: Booking, start: str, end: str) -> bool:
+    dates = booking.extra_data or {}
+    return (not dates.get("start_date") or not dates.get("end_date")
+            or dates_overlap(start, end, dates["start_date"], dates["end_date"]))
+
+
 def acquire_resource_xact_lock(session: Session, domain: str, resource_id: str) -> None:
     """Acquire a PostgreSQL transaction-scoped advisory lock for (domain, resource_id)."""
     bind = getattr(session, "bind", None)
@@ -47,6 +53,14 @@ def acquire_resource_xact_lock(session: Session, domain: str, resource_id: str) 
             text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
             {"lock_key": lock_key},
         )
+
+
+def acquire_scope_lock(session, scope, domain, value):
+    if session.get_bind().dialect.name == "postgresql":
+        # The two-integer advisory namespace is separate from resource locks.
+        namespace = {"user": 1, "idempotency": 2}[scope]
+        session.execute(text("SELECT pg_advisory_xact_lock(:ns, hashtext(:key))"),
+                        {"ns": namespace, "key": f"{domain}:{value}"})
 
 
 def _check_user_limit(
@@ -65,7 +79,6 @@ def _check_user_limit(
             Booking.user_id == user_id,
             _active_condition(),
         )
-        .with_for_update()
     )
     user_bookings = session.scalars(stmt).all()
     current_user_qty = sum(_booking_qty(b) for b in user_bookings)
@@ -80,6 +93,7 @@ def get_by_idempotency_key(
         select(Booking).where(
             Booking.domain == domain,
             Booking.idempotency_key == idempotency_key,
+            Booking.status.in_(['pending', 'confirmed']),
         )
     ).first()
     if booking:
@@ -104,8 +118,10 @@ def create_booking_atomic(
     if requested_qty < 1:
         raise ValueError("Quantity must be at least 1")
 
-    _check_user_limit(session, new_booking.domain, new_booking.user_id, requested_qty, max_per_user)
+    if max_per_user is not None:
+        acquire_scope_lock(session, "user", new_booking.domain, new_booking.user_id)
     acquire_resource_xact_lock(session, new_booking.domain, new_booking.resource_id)
+    _check_user_limit(session, new_booking.domain, new_booking.user_id, requested_qty, max_per_user)
 
     stmt = (
         select(Booking)
@@ -114,7 +130,7 @@ def create_booking_atomic(
             Booking.resource_id == new_booking.resource_id,
             _active_condition(),
         )
-        .with_for_update()
+        .order_by(Booking.id).with_for_update()
     )
     active_bookings = session.scalars(stmt).all()
     current_qty = sum(_booking_qty(b) for b in active_bookings)
@@ -144,9 +160,13 @@ def create_batch_bookings_atomic(
         raise ValueError("Duplicate resource_ids in batch reservation")
 
     total_requested = sum(_booking_qty(b) for b in new_bookings)
-    _check_user_limit(session, domain, user_id, total_requested, max_per_user)
+    if any(b.domain != domain or b.user_id != user_id or _booking_qty(b) < 1 for b in new_bookings):
+        raise ValueError("Batch must contain positive quantities for one user and domain")
+    if max_per_user is not None:
+        acquire_scope_lock(session, "user", domain, user_id)
     for rid in sorted(set(resource_ids)):
         acquire_resource_xact_lock(session, domain, rid)
+    _check_user_limit(session, domain, user_id, total_requested, max_per_user)
 
     stmt = (
         select(Booking)
@@ -155,7 +175,7 @@ def create_batch_bookings_atomic(
             Booking.resource_id.in_(resource_ids),
             _active_condition(),
         )
-        .with_for_update()
+        .order_by(Booking.id).with_for_update()
     )
     active_bookings = session.scalars(stmt).all()
     usage_by_resource: Dict[str, int] = {}
@@ -193,8 +213,10 @@ def create_resource_booking_atomic(
     if requested_qty < 1:
         raise ValueError("Quantity must be at least 1")
 
-    _check_user_limit(session, new_booking.domain, new_booking.user_id, requested_qty, max_per_user)
+    if max_per_user is not None:
+        acquire_scope_lock(session, "user", new_booking.domain, new_booking.user_id)
     acquire_resource_xact_lock(session, new_booking.domain, new_booking.resource_id)
+    _check_user_limit(session, new_booking.domain, new_booking.user_id, requested_qty, max_per_user)
 
     stmt = (
         select(Booking)
@@ -203,18 +225,13 @@ def create_resource_booking_atomic(
             Booking.resource_id == new_booking.resource_id,
             _active_condition(),
         )
-        .with_for_update()
+        .order_by(Booking.id).with_for_update()
     )
     active_bookings = session.scalars(stmt).all()
 
     overlapping_qty = 0
     for b in active_bookings:
-        extra = b.extra_data or {}
-        b_start = extra.get("start_date")
-        b_end = extra.get("end_date")
-        if not b_start or not b_end:
-            overlapping_qty += _booking_qty(b)
-        elif dates_overlap(start_date, end_date, b_start, b_end):
+        if booking_overlaps(b, start_date, end_date):
             overlapping_qty += _booking_qty(b)
 
     if overlapping_qty + requested_qty > max_allowed:
@@ -235,7 +252,14 @@ def reschedule_booking_atomic(
     extra_data: Optional[Dict[str, Any]] = None,
 ) -> Booking:
     """Atomically move an active pending/confirmed booking to a new resource/slot."""
+    source = session.scalar(select(Booking.resource_id).where(Booking.id == booking_id))
+    if source is None:
+        raise ValueError("Booking not found")
+    for rid in sorted({source, new_resource_id}):
+        acquire_resource_xact_lock(session, domain, rid)
     booking = get_booking_for_update(session, booking_id)
+    if booking and booking.resource_id != source:
+        raise ValueError("Booking changed during rescheduling")
     if not booking:
         raise ValueError("Booking not found")
     if booking.domain != domain:
@@ -259,7 +283,7 @@ def reschedule_booking_atomic(
                 Booking.resource_id == new_resource_id,
                 _active_condition(now),
             )
-            .with_for_update()
+            .order_by(Booking.id).with_for_update()
         )
         target_active = session.scalars(stmt).all()
         current_qty = sum(_booking_qty(b) for b in target_active)
@@ -279,7 +303,7 @@ def reschedule_booking_atomic(
 
 def get_booking_for_update(session: Session, booking_id: uuid.UUID) -> Optional[Booking]:
     booking = session.scalars(
-        select(Booking).where(Booking.id == booking_id).with_for_update()
+        select(Booking).where(Booking.id == booking_id).with_for_update().execution_options(populate_existing=True)
     ).first()
     if booking:
         booking.hold_expires_at = ensure_tzaware(booking.hold_expires_at)
@@ -309,10 +333,10 @@ def get_active_bookings_count(session: Session, domain: str, resource_id: str) -
 
 def expire_stale_holds(session: Session, domain: Optional[str] = None) -> int:
     """Mark expired pending holds as 'expired' and return the updated count."""
-    now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = datetime.now(timezone.utc)
     conditions = [
         Booking.status == 'pending',
-        Booking.hold_expires_at <= now_naive,
+        Booking.hold_expires_at <= now,
     ]
     if domain is not None:
         conditions.append(Booking.domain == domain)
@@ -323,6 +347,9 @@ def expire_stale_holds(session: Session, domain: Optional[str] = None) -> int:
         .values(status='expired')
         .execution_options(synchronize_session='fetch')
     )
-    result = session.execute(stmt)
+    from src.gateway.metrics import BOOKINGS, domain_types, pending_metrics
+    expired = session.scalars(stmt.returning(Booking.domain)).all()
+    for name in expired:
+        pending_metrics(session).append((BOOKINGS, (name, domain_types.get(name, "unknown"), "expired")))
     session.flush()
-    return int(result.rowcount or 0)
+    return len(expired)
