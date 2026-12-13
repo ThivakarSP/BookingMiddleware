@@ -1,139 +1,98 @@
-# Adaptive Booking Platform — Middleware
+# Adaptive Booking Platform — Middleware & Dual-Portal Suite
 
-A domain-agnostic **ticket booking middleware** built with FastAPI. It sits between vendor frontends and backend resources, handling high-concurrency booking traffic through an in-memory queue, adaptive rate limiting, LLM-based fraud scoring, and statistical anomaly detection.
-
----
-
-## What This Is
-
-This is **not** a booking application. It is a **middleware layer** that any ticket service (seats, slots, capacity, standing events) can plug into via a single REST API. The middleware handles:
-
-- Concurrency control via per-user / per-IP / per-domain / global rate limits
-- Overflow queuing — rate-limited requests are buffered and retried, not dropped
-- Fraud detection in two stages: fast rule-based pre-filter + async LLM deep scoring (Gemini)
-- Statistical anomaly detection on booking patterns (volume spikes, user/resource concentration)
-- Adaptive rate limiting — an AIMD controller adjusts limits based on live latency and error signals
+A concurrency-safe, domain-agnostic **ticket & resource booking middleware** built with FastAPI, SQLite (WAL), Redis, and RabbitMQ, paired with two standalone Vite/React/Tailwind SPAs: a **Customer Booking SaaS** and an **Admin Operations Console**.
 
 ---
 
-## Architecture
+## Core Capabilities
+
+- **5 Pluggable Booking Strategies**: `seat_based`, `capacity_based`, `slot_based`, `resource_based`, and `inventory_based`, configured declaratively via `config/domains/*.yaml`.
+- **Concurrency & Rate Control**: Per-user, per-IP, per-domain, and global Redis sliding-window rate limits (`config/rate_limit_defaults.yaml`), per-domain SQLite transaction serialization, and an optional AIMD adaptive concurrency controller (`RATE_LIMIT_STRATEGY=adaptive`).
+- **Overflow Queuing**: Rate-limited requests are buffered in RabbitMQ (`202 Accepted` + `message_id`) and drained asynchronously by `booking_worker` rather than dropped.
+- **Two-Stage Fraud Detection**: Synchronous rule-based pre-filter (`config/fraud_rules.yaml`) + async Gemini 2.5 Flash LLM deep scoring (`src/fraud_scoring/llm_scorer.py`) that cancels high-risk holds (`risk_score >= 0.8`).
+- **Statistical Anomaly Detection**: Rolling-window `μ + 3σ` detector (`config/anomaly_rules.yaml`) across volume, user concentration, resource concentration, and user velocity.
+- **RBAC v1 API & Real-Time SSE**: JWT-authenticated `/api/v1/*` public API, role-gated `/api/v1/admin/*` API, legacy `/bookings` & `/admin/*` compatibility routes, and Server-Sent Events (SSE) streams for live availability and admin telemetry.
+
+---
+
+## Architecture & Booking Strategies
 
 ```
-Vendor UIs  ──HTTP──►  FastAPI Gateway
-                            │
-                   ┌────────┴────────┐
-                   │                 │
-             Rate Limiter      Fraud Pre-Filter
-             (4 scopes)        (block / flag / pass)
-                   │                 │
-                   └────────┬────────┘
-                            │
-                     Booking Engine
-                  (reserve / commit / cancel)
-                            │
-              ┌─────────────┼──────────────┐
-              │             │              │
-           SQLite      In-Memory       Async Workers
-            (WAL)        Queue         ┌──────────────┐
-                      (overflow)       │ booking_worker│
-                                       │ fraud_worker  │
-                                       │ anomaly_detector│
-                                       │ controller_loop │
-                                       └──────────────┘
+Customer SPA (/) ──┐
+Admin SPA (/admin/)┼──HTTP/SSE──► FastAPI Gateway (src/gateway/api.py, routers_v1.py)
+Legacy Clients ────┘                   │
+                              ┌────────┴────────┐
+                              │                 │
+                        Rate Limiter      Fraud Pre-Filter
+                        (Redis, 4 scopes) (block / flag / pass)
+                              │                 │
+                              └────────┬────────┘
+                                       │
+                         Booking Engine + Strategy Layer
+                   (reserve / pay / commit / cancel / reschedule)
+                                       │
+          ┌────────────────────────────┼────────────────────────────┐
+          │                            │                            │
+     SQLite (WAL)                  RabbitMQ                   Async Workers
+   (bookings, users,          (per-domain overflow         ┌────────────────────────┐
+    payments, audit)           & fraud_scoring)            │ booking_worker         │
+                                                           │ fraud_worker           │
+                                                           │ anomaly_detector       │
+                                                           │ controller_loop (AIMD) │
+                                                           │ hold_expiration_sweeper│
+                                                           └────────────────────────┘
 ```
+
+### 5 Booking Strategies (`src/engine/strategies.py`)
+
+| Strategy (`booking_type`) | Class | Behavior | Domain Config (`config/domains/*.yaml`) |
+|---|---|---|---|
+| `seat_based` | `SeatBasedStrategy` | Individual row/seat map (`A-1`), section-tiered pricing, strict single-seat locking | `seat_booking.yaml` |
+| `capacity_based` | `CapacityBasedStrategy` | Pool/zone headcount tracking with configurable overbooking tolerance | `capacity_booking.yaml` |
+| `slot_based` | `SlotBasedStrategy` | Fixed-duration calendar time-slots (`YYYY-MM-DDTHH:MM`), provider catalog, rescheduling | `slot_booking.yaml` |
+| `resource_based` | `ResourceBasedStrategy` | Date-range resource/room reservations (`start_date`/`end_date`) with overlap conflict detection & nightly pricing | `hotel_booking.yaml` |
+| `inventory_based` | `InventoryBasedStrategy` | SKU/ticket-tier stock counters (`EARLYBIRD`, `GENERAL`, `VIP`) with atomic quantity holds | `standing_event.yaml` |
+
+### Supported Domain Configs (`config/domains/*.yaml`)
+
+| Domain | `unit_type` | `booking_type` | Hold TTL | Cancellation Rule | Capacity Mode | Resource ID Format |
+|---|---|---|---|---|---|---|
+| `seat_booking` | `seat` | `seat_based` | 120 s | `strict_no_refunds` | `strict` (cap `1`) | `^[A-Z]-[0-9]+$` (e.g. `A-1`) |
+| `capacity_booking` | `general_admission` | `capacity_based` | 120 s | `allowed` | `overbooking_allowed` (`5.0%`, cap `50`) | `^[A-Z0-9_]+$` (e.g. `VIP_AREA_1`) |
+| `slot_booking` | `time_slot` | `slot_based` | 120 s | `allowed_24h_prior` | `strict` (cap `1`) | `YYYY-MM-DDTHH:MM` |
+| `hotel_booking` | `room` | `resource_based` | 300 s | `allowed` | `strict` (cap `1`) | `^ROOM-[A-Z0-9-]+$` (e.g. `ROOM-101`) |
+| `standing_event` | `ticket_tier` | `inventory_based` | 120 s | `strict_no_refunds` | `strict` (cap `1000`) | `^(VIP\|GENERAL\|EARLYBIRD)$` |
 
 ### Component Map
 
 | Path | Role |
 |---|---|
-| `src/gateway/api.py` | FastAPI routes, lifespan task startup |
-| `src/gateway/middleware.py` | Rate limiter — atomic upsert with window rollover |
-| `src/engine/booking_engine.py` | Reserve / commit / cancel with capacity enforcement |
-| `src/engine/domain_adapter.py` | Pydantic config model for domain YAML files |
-| `src/data/models.py` | SQLAlchemy models: Booking, RateLimitState, FraudScore, AnomalyAlert |
-| `src/data/queue_client.py` | Thread-safe in-memory FIFO queue with ack/nack/retry |
-| `src/workers/booking_worker.py` | Drains per-domain overflow queues |
-| `src/workers/fraud_worker.py` | Drains `fraud_scoring` queue, calls LLM, cancels high-risk bookings |
-| `src/fraud_scoring/pre_filter.py` | Rule-based filter: blacklist, impossible travel, suspicious flag |
-| `src/fraud_scoring/llm_scorer.py` | Gemini 2.5 Flash async scorer — returns `risk_score` + `risk_factors` |
-| `src/anomaly/detector.py` | Rolling-window μ+3σ spike detector per domain |
-| `src/concurrency_controller/controller.py` | AIMD control loop — adjusts rate limits every 5 s |
-| `src/concurrency_controller/policy.py` | AIMD policy: ×0.5 on stress, +10 on healthy |
-| `config/domains/*.yaml` | Per-domain rules (capacity, hold duration, cancellation policy) |
+| `src/gateway/api.py` | FastAPI app, lifespan workers, legacy routes, built SPA mounts |
+| `src/gateway/routers_v1.py` | `/api/v1` public, `/api/v1/admin/auth`, `/api/v1/admin/*` RBAC & SSE routes |
+| `src/gateway/auth.py` | PBKDF2 password hashing, HS256 JWT tokens, `require_admin` RBAC, seed users |
+| `src/gateway/middleware.py` | Redis-backed 4-scope sliding-window rate limiter |
+| `src/engine/booking_engine.py` | Strategy-delegating engine (`reserve`, `commit`, `cancel`, `reschedule`, `get_availability`) |
+| `src/engine/strategies.py` | 5 `BookingStrategy` implementations (`Seat`, `Capacity`, `Inventory`, `Slot`, `Resource`) |
+| `src/engine/domain_adapter.py` | Pydantic `DomainConfig` schema with `unit_type` -> `booking_type` inference |
+| `src/engine/state_store.py` | SQLAlchemy queries, overlap checks, hold expiration sweeper |
+| `src/data/models.py` | ORM models: `Booking`, `User`, `Payment`, `AuditLog`, `RateLimitState`, `FraudScore`, `AnomalyAlert` |
+| `src/fraud_scoring/` | Stage 1 pre-filter (`pre_filter.py`) + Stage 2 Gemini scorer (`llm_scorer.py`) |
+| `src/anomaly/detector.py` | Rolling-window `μ + 3σ` anomaly detector |
+| `src/concurrency_controller/` | AIMD adaptive rate-limit controller (`controller.py`, `policy.py`) |
+| `apps/customer/` | Customer Booking SaaS (Vite + React 19 + Tailwind CSS) |
+| `apps/admin/` | Admin Operations Console (Vite + React 19 + Tailwind CSS) |
 
 ---
 
-## Booking Lifecycle
-
-```
-POST /bookings
-    │
-    ├─ pre_filter → block  →  403 (logged to fraud_scores)
-    │
-    ├─ rate_limit → 429    →  enqueue(domain)  →  202 + message_id
-    │                              └─ booking_worker drains async
-    │
-    └─ engine.reserve()    →  200 pending booking
-            │
-            ├─ pre_filter == flag  →  enqueue(fraud_scoring)
-            │                              └─ fraud_worker → LLM score
-            │                                     └─ score ≥ 0.8 → cancel
-            │
-            └─ pre_filter == pass  →  FraudScore(pass) saved
-
-POST /bookings/{id}/commit  →  pending → confirmed
-POST /bookings/{id}/cancel  →  any     → cancelled
-```
-
----
-
-## Fraud Scoring (Two-Stage)
-
-**Stage 1 — Pre-filter** (synchronous, every request):
-- Blocks known bad users (`blacklisted_users` in `fraud_rules.yaml`)
-- Blocks impossible travel (travel_time_mins / distance_km below threshold)
-- Flags `is_suspicious: true` in `extra_data` for async deep scoring
-
-**Stage 2 — LLM Scorer** (async, flagged bookings only):
-- Sends domain + user_id + extra_data to Gemini 2.5 Flash
-- Receives `risk_score` (0.0–1.0) and `risk_factors` list
-- If `risk_score ≥ 0.8` (configurable), the booking is cancelled automatically
-- Falls back to mock score `0.0` if `GEMINI_API_KEY` is not set
-
----
-
-## Anomaly Detection
-
-Background task runs every `bucket_interval_seconds` (default 5 s). For each domain it extracts:
-- `volume` — booking count in the bucket
-- `user_concentration` — fraction of bookings from a single user
-- `resource_concentration` — fraction targeting a single resource
-- `max_user_velocity` — max bookings by one user in the bucket
-
-Any feature exceeding `μ + 3σ` of its rolling window (after a warmup period) triggers an `AnomalyAlert` stored in the DB and visible in the admin dashboard.
-
----
-
-## Adaptive Rate Limiting
-
-Set `RATE_LIMIT_STRATEGY=adaptive` to enable. The controller loop runs every 5 s:
-
-| Condition | Action |
-|---|---|
-| p99 latency > 500 ms **or** error rate > 5% | Multiply limit × 0.5 |
-| p99 latency < 100 ms **and** error rate = 0% **and** queue depth ≤ 50 | Add +10 |
-| Otherwise | Hold current limit |
-
-Limits are bounded: global `[10, 5000]`, per_domain `[5, 1000]`.
-
----
-
-## Setup
+## Local Setup & Running
 
 ### Prerequisites
-- Python 3.10+
 
-### Install
+- Python 3.10+
+- Node.js 18+ & npm (for building the Customer & Admin SPAs)
+- Docker & Docker Compose (for Redis & RabbitMQ)
+
+### 1. Python Environment
 
 ```bash
 git clone https://github.com/ThivakarSP/BookingMiddleware.git
@@ -148,155 +107,148 @@ source venv/bin/activate
 pip install -e ".[dev]"
 ```
 
-### Configure
+### 2. Environment Configuration
 
 ```bash
 cp .env.example .env
-# Set GEMINI_API_KEY if you want real LLM scoring
-# Set RATE_LIMIT_STRATEGY=adaptive to enable AIMD controller
 ```
 
-### Run
+Key variables in `.env`:
+- `GEMINI_API_KEY` — optional Gemini API key for Stage 2 LLM fraud scoring (falls back to mock `0.0` score if unset)
+- `RATE_LIMIT_STRATEGY` — `static` (default) or `adaptive` (enables the AIMD loop)
+- `RABBITMQ_URL` — `amqp://guest:guest@localhost:5672/`
+- `REDIS_URL` — `redis://localhost:6379/0`
+
+### 3. Start Redis & RabbitMQ (Docker Compose)
 
 ```bash
-uvicorn src.gateway.api:app --reload --host 0.0.0.0 --port 8000
+docker-compose up -d redis rabbitmq
 ```
 
-| URL | Description |
+*(Or run the full stack in containers with `docker-compose up --build`.)*
+
+### 4. Build the Customer & Admin Frontends
+
+FastAPI automatically serves the compiled `dist/` bundles when present:
+
+```bash
+# Customer SaaS (served at /)
+cd apps/customer && npm install && npm run build && cd ../..
+
+# Admin Console (served at /admin/)
+cd apps/admin && npm install && npm run build && cd ../..
+```
+
+*(For frontend HMR during development, run `npm run dev` in `apps/customer` on `:5173` or `apps/admin` on `:5174`.)*
+
+### 5. Start the FastAPI Server
+
+```bash
+uvicorn src.gateway.api:app --host 127.0.0.1 --port 8000
+```
+
+| URL | Service |
 |---|---|
-| `http://localhost:8000/` | Admin Dashboard |
-| `http://localhost:8000/docs` | Swagger UI |
-| `http://localhost:8000/apps/seat-booking-vendor/` | Seat booking vendor UI |
-| `http://localhost:8000/apps/capacity-booking-vendor/` | Capacity booking vendor UI |
-
-### Docker
-
-```bash
-docker-compose up --build
-```
+| `http://127.0.0.1:8000/` | Customer Booking SaaS |
+| `http://127.0.0.1:8000/admin/` | Admin Operations Console |
+| `http://127.0.0.1:8000/docs` | OpenAPI / Swagger UI |
 
 ---
 
-## API Reference
+## Customer SaaS & Admin Operations Console
 
-### `POST /bookings`
+### Demo Credentials (Auto-Seeded on Startup)
 
-```json
-{
-  "domain": "seat_booking",
-  "resource_id": "A-1",
-  "extra_data": {}
-}
-```
+| Portal | Email | Password | Role |
+|---|---|---|---|
+| Customer SaaS | `customer@adaptivebooking.io` | `Customer@1234` | `customer` |
+| Admin Console | `admin@adaptivebooking.io` | `Admin@1234` | `admin` |
 
-Header: `X-User-Id: <user-id>` (optional, defaults to `anonymous`)
+### Customer SaaS (`apps/customer`)
 
-| Status | Meaning |
+| Route | View |
 |---|---|
-| `200` | Booking held — returns `booking_id`, `status: pending`, `hold_expires_at` |
-| `202` | Rate-limited — queued, returns `message_id` to poll |
-| `400` | Unknown domain or capacity full |
-| `403` | Blocked by fraud pre-filter |
+| `/` | Landing page & platform overview |
+| `/explore` | Filterable catalog of all YAML-configured booking domains |
+| `/book/:domain` | Strategy-aware booking workspace with live SSE availability & countdown holds |
+| `/my-bookings` | Active holds, payment drawer, confirm/cancel/reschedule actions |
+| `/profile` | Customer account profile |
+| `/login`, `/register` | Customer JWT authentication |
 
-### `POST /bookings/{id}/commit`
-Confirms a pending booking before hold expires. Returns `status: confirmed`.
+### Admin Operations Console (`apps/admin`)
 
-### `POST /bookings/{id}/cancel`
-Cancels a booking. Domains with `cancellation_rule: strict_no_refunds` reject confirmed cancellations.
+Separate SPA mounted at `/admin/` with its own login (`/admin/login` via `/api/v1/admin/auth/login`) and 15 operational modules:
 
-### `GET /queue/{message_id}`
-Poll status of a queued request. Returns `{ status, booking_id }`.
-
-### Admin Endpoints
-
-| Endpoint | Returns |
+| Route | Module |
 |---|---|
-| `GET /admin/stats` | Booking counts per domain (pending/confirmed/cancelled/expired) |
-| `GET /admin/bookings` | Last 200 bookings |
-| `GET /admin/rate-limits` | Current rate limit state per scope |
-| `GET /admin/fraud-scores` | Last 100 fraud score records with LLM reasoning |
-| `GET /admin/anomaly-alerts` | Last 100 anomaly alerts |
-| `GET /admin/queue-status` | Queue depth per domain |
+| `/admin/overview` | Operations Overview (throughput, queues, security posture) |
+| `/admin/bookings-ops` | Booking Operations (search, `force-cancel`, `force-confirm`) |
+| `/admin/domains` | Domain Management (create/update YAML-backed domains) |
+| `/admin/configs` | Booking Configuration (hold TTLs, cancellation rules, pricing) |
+| `/admin/capacity` | Capacity & Inventory (zone capacities, overbooking %, SKU tiers) |
+| `/admin/seats` | Seat Layout & Locks (row/column editor & live lock viewer) |
+| `/admin/slots` | Slots & Resources (time-slot schedules & hotel/resource catalogs) |
+| `/admin/queues` | Queue Monitoring (RabbitMQ overflow queues & job states) |
+| `/admin/rate-limiter` | AIMD Rate Limiter (per-scope limits & Redis counter telemetry) |
+| `/admin/analytics` | Traffic Analytics (time-series & strategy distribution) |
+| `/admin/fraud` | Fraud & Anomaly Detection (blacklist, LLM scores, `μ+3σ` alert ack) |
+| `/admin/health` | System Health (FastAPI, SQLite WAL, Redis, RabbitMQ diagnostics) |
+| `/admin/users` | User Management (customer/admin roles & active status) |
+| `/admin/audit-logs` | Audit Logs (chronological administrative & security trail) |
+| `/admin/settings` | Platform Settings (global rate limit, fraud, and anomaly thresholds) |
 
 ---
 
-## Configuration
+## API Namespaces & SSE Streams
 
-### Domain Config (`config/domains/*.yaml`)
+### Public v1 API (`/api/v1`)
 
-```yaml
-domain_name: seat_booking
-unit_type: seat
-hold_duration_secs: 900          # 15-minute hold
-cancellation_rule: strict_no_refunds
-capacity_mode: strict            # or overbooking_allowed
-overbooking_tolerance_percent: 0.0
-resource_id_regex: "^[A-Z]-[0-9]+$"
-max_capacity: 1
-```
+| Group | Endpoints |
+|---|---|
+| Auth & Profile | `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `GET /api/v1/auth/me`, `GET/PATCH /api/v1/users/profile`, `GET /api/v1/users/bookings` |
+| Discovery | `GET /api/v1/domains`, `GET /api/v1/domains/{domain_name}`, `GET /api/v1/availability/{domain_name}` |
+| Bookings | `POST /api/v1/bookings`, `GET /api/v1/bookings/{booking_id}`, `POST /api/v1/bookings/{booking_id}/pay`, `POST /api/v1/bookings/{booking_id}/commit`, `POST /api/v1/bookings/{booking_id}/cancel`, `POST /api/v1/bookings/{booking_id}/reschedule` |
+| Queue | `GET /api/v1/queue/{message_id}` |
 
-Add a new domain by dropping a new YAML file here — no code changes needed.
+### RBAC-Protected Admin v1 API (`/api/v1/admin`)
 
-### Fraud Rules (`config/fraud_rules.yaml`)
+Requires a valid `admin` JWT (issued by `POST /api/v1/admin/auth/login`; `GET /api/v1/admin/auth/me`):
 
-```yaml
-pre_filter:
-  blacklisted_users: ["scammer_99", "bot_user"]
-  impossible_travel_threshold: 0.1  # mins/km
+- **Operations & Bookings**: `GET /api/v1/admin/dashboard/overview`, `GET /api/v1/admin/bookings`, `POST /api/v1/admin/bookings/{id}/force-cancel`, `POST /api/v1/admin/bookings/{id}/force-confirm`
+- **Domain & Strategy Config**: `GET/POST /api/v1/admin/domains`, `PUT /api/v1/admin/domains/{domain}`, `GET /api/v1/admin/configurations`, `PUT /api/v1/admin/configurations/{domain}`, `GET/PUT /api/v1/admin/seats/{domain}`, `GET/PUT /api/v1/admin/capacity/{domain}`, `GET/PUT /api/v1/admin/slots/{domain}`, `GET/PUT /api/v1/admin/resources/{domain}`, `GET/PUT /api/v1/admin/inventory/{domain}`
+- **Telemetry, Security & Governance**: `GET /api/v1/admin/queue`, `GET /api/v1/admin/rate-limits`, `PUT/POST /api/v1/admin/rate-limits/config`, `GET /api/v1/admin/analytics`, `GET /api/v1/admin/fraud`, `POST /api/v1/admin/fraud/blacklist`, `POST /api/v1/admin/fraud/alerts/{alert_id}/ack`, `GET /api/v1/admin/system/health`, `GET /api/v1/admin/users`, `PATCH /api/v1/admin/users/{user_id}`, `GET /api/v1/admin/audit-logs`, `GET/PUT /api/v1/admin/settings`
 
-llm_scorer:
-  cancel_threshold: 0.8
-```
+### Real-Time SSE Streams
 
-### Rate Limits (`config/rate_limit_defaults.yaml`)
+- `GET /api/v1/stream/availability/{domain_name}` — Streams JSON availability snapshots whenever state changes (2 s poll interval with `: ping` heartbeats).
+- `GET /api/v1/admin/stream` — RBAC-protected stream emitting live admin overview telemetry every 3 s.
 
-```yaml
-window_secs: 60
-limits:
-  global: 1000
-  per_domain: 200
-  per_ip: 50
-  per_user: 5
-```
+### Legacy Compatibility Routes
 
-### Anomaly Rules (`config/anomaly_rules.yaml`)
-
-```yaml
-detector:
-  bucket_interval_seconds: 5
-  window_size: 30
-  warmup_buckets: 5
-thresholds:
-  min_volume: 10
-  min_user_concentration: 0.5
-  min_resource_concentration: 0.5
-  min_user_velocity: 5
-```
+Maintained for backward compatibility alongside `/api/v1`:
+- `POST /bookings`, `GET /bookings/{booking_id}`, `POST /bookings/{booking_id}/commit`, `POST /bookings/{booking_id}/cancel`, `GET /queue/{message_id}`
+- `GET /admin/stats`, `GET /admin/bookings`, `GET /admin/rate-limits`, `GET /admin/fraud-scores`, `GET /admin/anomaly-alerts`, `GET /admin/queue-status`
 
 ---
 
 ## Testing
 
-```bash
-pytest -v
-```
-
-Smoke-test scripts for manual verification:
+Run the automated test suite:
 
 ```bash
-python verify_api.py       # Core booking lifecycle
-python verify_queue.py     # Overflow queue and polling
-python verify_fraud.py     # Pre-filter block/flag/pass
-python verify_anomaly.py   # Anomaly detection
+pytest tests/
 ```
 
----
+Verbose output:
 
-## Supported Domains
+```bash
+pytest -v tests/
+```
 
-| Domain | Resource ID Format | Hold | Cancellation |
-|---|---|---|---|
-| `seat_booking` | `A-1` | 15 min | No refunds |
-| `slot_booking` | configurable | configurable | configurable |
-| `capacity_booking` | configurable | configurable | configurable |
-| `standing_event` | configurable | configurable | configurable |
+Test modules in `tests/`:
+- `tests/test_strategies.py` — Unit tests for all 5 booking strategies and hold/cancellation/overlap rules
+- `tests/test_api_v1_and_concurrency.py` — v1 auth/RBAC, booking lifecycle, idempotency, concurrency locking, and admin ops
+- `tests/test_engine.py` — Core `BookingEngine` reservation and capacity tests
+- `tests/test_fraud_scoring.py` — Stage 1 pre-filter and Stage 2 LLM fraud scoring tests
+- `tests/test_anomaly_detector.py` — Rolling-window `μ + 3σ` anomaly detection tests
+- `tests/test_concurrency_controller.py` — AIMD concurrency controller policy tests
