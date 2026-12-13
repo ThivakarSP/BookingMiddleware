@@ -1,5 +1,23 @@
 const TOKEN_KEY = 'ab_customer_token';
+const REFRESH_TOKEN_KEY = 'ab_customer_refresh_token';
 const GUEST_ID_KEY = 'ab_customer_guest_id';
+
+const authListeners = new Set();
+
+export function subscribeAuthChange(listener) {
+  authListeners.add(listener);
+  return () => authListeners.delete(listener);
+}
+
+function notifyAuthListeners(event) {
+  authListeners.forEach((fn) => {
+    try {
+      fn(event);
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
 
 export class ApiError extends Error {
   constructor(message, { status = 0, code = null, detail = null, data = null } = {}) {
@@ -32,6 +50,32 @@ export function setStoredToken(token) {
   }
 }
 
+export function getStoredRefreshToken() {
+  try {
+    return localStorage.getItem(REFRESH_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredRefreshToken(token) {
+  try {
+    if (token) {
+      localStorage.setItem(REFRESH_TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(REFRESH_TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearAuthStorage() {
+  setStoredToken('');
+  setStoredRefreshToken('');
+  notifyAuthListeners({ token: '', user: null, cleared: true });
+}
+
 export function getGuestUserId() {
   try {
     let id = localStorage.getItem(GUEST_ID_KEY);
@@ -62,6 +106,53 @@ async function parseResponseBody(res) {
   }
 }
 
+const REFRESH_EXCLUDED_PATHS = new Set([
+  '/api/v1/auth/login',
+  '/api/v1/auth/register',
+  '/api/v1/auth/refresh',
+]);
+
+let refreshInFlight = null;
+
+async function attemptTokenRefresh() {
+  const refreshToken = getStoredRefreshToken();
+  if (!refreshToken) return null;
+
+  if (refreshInFlight) return refreshInFlight;
+
+  refreshInFlight = (async () => {
+    try {
+      const res = await fetch('/api/v1/auth/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+      const parsed = await parseResponseBody(res);
+      if (!res.ok || !parsed?.access_token) {
+        clearAuthStorage();
+        return null;
+      }
+      setStoredToken(parsed.access_token);
+      if (parsed.refresh_token) {
+        setStoredRefreshToken(parsed.refresh_token);
+      }
+      notifyAuthListeners({
+        token: parsed.access_token,
+        user: parsed.user || null,
+        cleared: false,
+      });
+      return parsed.access_token;
+    } catch {
+      clearAuthStorage();
+      return null;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+
+  return refreshInFlight;
+}
+
 export async function apiRequest(path, options = {}) {
   const {
     method = 'GET',
@@ -70,6 +161,7 @@ export async function apiRequest(path, options = {}) {
     withIdempotency = false,
     idempotencyKey = null,
     signal = undefined,
+    _retried = false,
   } = options;
 
   const finalHeaders = { ...headers };
@@ -80,8 +172,11 @@ export async function apiRequest(path, options = {}) {
     finalHeaders['X-User-Id'] = getGuestUserId();
   }
 
-  if (withIdempotency) {
-    finalHeaders['Idempotency-Key'] = idempotencyKey || generateIdempotencyKey();
+  const effectiveIdempotencyKey = withIdempotency
+    ? idempotencyKey || generateIdempotencyKey()
+    : null;
+  if (effectiveIdempotencyKey) {
+    finalHeaders['Idempotency-Key'] = effectiveIdempotencyKey;
   }
 
   let finalBody = body;
@@ -100,6 +195,22 @@ export async function apiRequest(path, options = {}) {
     });
   } catch (err) {
     throw new ApiError(err?.message || 'Network request failed', { status: 0 });
+  }
+
+  const normalizedPath = String(path).split('?')[0];
+  if (res.status === 401 && !REFRESH_EXCLUDED_PATHS.has(normalizedPath)) {
+    if (!_retried && getStoredRefreshToken()) {
+      const newAccessToken = await attemptTokenRefresh();
+      if (newAccessToken) {
+        return apiRequest(path, {
+          ...options,
+          idempotencyKey: effectiveIdempotencyKey || idempotencyKey,
+          _retried: true,
+        });
+      }
+    } else if (token) {
+      clearAuthStorage();
+    }
   }
 
   const parsed = await parseResponseBody(res);

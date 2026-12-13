@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 import uuid
 from typing import Any, Dict, List, Optional
-from sqlalchemy import select, and_, or_, update as sa_update
+from sqlalchemy import select, and_, or_, text, update as sa_update
 from sqlalchemy.orm import Session
 from src.data.models import Booking, ensure_tzaware
 
@@ -34,6 +34,19 @@ def dates_overlap(start_a: str, end_a: str, start_b: str, end_b: str) -> bool:
     s1, e1 = _parse_iso_dt(start_a), _parse_iso_dt(end_a)
     s2, e2 = _parse_iso_dt(start_b), _parse_iso_dt(end_b)
     return s1 < e2 and s2 < e1
+
+
+def acquire_resource_xact_lock(session: Session, domain: str, resource_id: str) -> None:
+    """Acquire a PostgreSQL transaction-scoped advisory lock for (domain, resource_id)."""
+    bind = getattr(session, "bind", None)
+    if bind is None:
+        bind = session.get_bind()
+    if bind is not None and getattr(getattr(bind, "dialect", None), "name", None) == "postgresql":
+        lock_key = f"{domain}:{resource_id}"
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+            {"lock_key": lock_key},
+        )
 
 
 def _check_user_limit(
@@ -92,6 +105,7 @@ def create_booking_atomic(
         raise ValueError("Quantity must be at least 1")
 
     _check_user_limit(session, new_booking.domain, new_booking.user_id, requested_qty, max_per_user)
+    acquire_resource_xact_lock(session, new_booking.domain, new_booking.resource_id)
 
     stmt = (
         select(Booking)
@@ -131,6 +145,8 @@ def create_batch_bookings_atomic(
 
     total_requested = sum(_booking_qty(b) for b in new_bookings)
     _check_user_limit(session, domain, user_id, total_requested, max_per_user)
+    for rid in sorted(set(resource_ids)):
+        acquire_resource_xact_lock(session, domain, rid)
 
     stmt = (
         select(Booking)
@@ -178,6 +194,7 @@ def create_resource_booking_atomic(
         raise ValueError("Quantity must be at least 1")
 
     _check_user_limit(session, new_booking.domain, new_booking.user_id, requested_qty, max_per_user)
+    acquire_resource_xact_lock(session, new_booking.domain, new_booking.resource_id)
 
     stmt = (
         select(Booking)

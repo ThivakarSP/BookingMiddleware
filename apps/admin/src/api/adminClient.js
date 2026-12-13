@@ -1,15 +1,30 @@
 const TOKEN_KEY = 'abm_admin_token';
+const REFRESH_TOKEN_KEY = 'abm_admin_refresh_token';
 const USER_KEY = 'abm_admin_user';
 
 let onUnauthorizedCallback = null;
+let onSessionUpdateCallback = null;
+let refreshPromise = null;
 
 export function setUnauthorizedHandler(fn) {
   onUnauthorizedCallback = fn;
 }
 
+export function setSessionUpdateHandler(fn) {
+  onSessionUpdateCallback = fn;
+}
+
 export function getStoredToken() {
   try {
     return localStorage.getItem(TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function getStoredRefreshToken() {
+  try {
+    return localStorage.getItem(REFRESH_TOKEN_KEY) || '';
   } catch {
     return '';
   }
@@ -24,10 +39,16 @@ export function getStoredUser() {
   }
 }
 
-export function setAdminSession(token, user) {
+export function setAdminSession(token, user, refreshToken) {
   try {
     if (token) localStorage.setItem(TOKEN_KEY, token);
     else localStorage.removeItem(TOKEN_KEY);
+
+    if (refreshToken !== undefined) {
+      if (refreshToken) localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken);
+      else localStorage.removeItem(REFRESH_TOKEN_KEY);
+    }
+
     if (user) localStorage.setItem(USER_KEY, JSON.stringify(user));
     else localStorage.removeItem(USER_KEY);
   } catch {
@@ -38,6 +59,7 @@ export function setAdminSession(token, user) {
 export function clearAdminSession() {
   try {
     localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(REFRESH_TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
   } catch {
     // ignore
@@ -85,6 +107,60 @@ async function parseResponseSafely(res) {
   }
 }
 
+function isAuthBypassPath(url) {
+  const pathOnly = url.split('?')[0];
+  return pathOnly.endsWith('/auth/login') || pathOnly.endsWith('/auth/refresh');
+}
+
+async function refreshAdminTokens() {
+  if (refreshPromise) {
+    return refreshPromise;
+  }
+
+  refreshPromise = (async () => {
+    const refreshToken = getStoredRefreshToken();
+    if (!refreshToken) {
+      throw new ApiError('No refresh token available', 401);
+    }
+
+    const res = await fetch('/api/v1/admin/auth/refresh', {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    });
+
+    const data = await parseResponseSafely(res);
+    if (!res.ok) {
+      const detail =
+        (data && (data.detail || data.message || data.error)) ||
+        `HTTP ${res.status} ${res.statusText}`;
+      throw new ApiError(typeof detail === 'string' ? detail : JSON.stringify(detail), res.status, data);
+    }
+
+    const newAccessToken = data?.access_token || data?.token;
+    const newRefreshToken = data?.refresh_token;
+    const userObj = data?.user || getStoredUser();
+
+    if (!newAccessToken) {
+      throw new ApiError('Refresh response missing access token', 401, data);
+    }
+    if (userObj?.role && userObj.role !== 'admin') {
+      throw new ApiError('Administrator privileges required', 403, data);
+    }
+
+    setAdminSession(newAccessToken, userObj, newRefreshToken ?? '');
+    onSessionUpdateCallback?.(newAccessToken, userObj);
+    return newAccessToken;
+  })().finally(() => {
+    refreshPromise = null;
+  });
+
+  return refreshPromise;
+}
+
 export async function adminFetch(path, options = {}) {
   const {
     method = 'GET',
@@ -93,6 +169,7 @@ export async function adminFetch(path, options = {}) {
     headers = {},
     skipAuthRedirect = false,
     signal,
+    _retried = false,
   } = options;
 
   const token = getStoredToken();
@@ -129,6 +206,28 @@ export async function adminFetch(path, options = {}) {
 
     const message = typeof detail === 'string' ? detail : JSON.stringify(detail);
 
+    if (res.status === 401 && !_retried && !isAuthBypassPath(url) && getStoredRefreshToken()) {
+      try {
+        const newAccessToken = await refreshAdminTokens();
+        return await adminFetch(path, {
+          ...options,
+          _retried: true,
+          headers: {
+            ...headers,
+            Authorization: `Bearer ${newAccessToken}`,
+          },
+        });
+      } catch (refreshErr) {
+        if (!skipAuthRedirect) {
+          clearAdminSession();
+          if (typeof onUnauthorizedCallback === 'function') {
+            onUnauthorizedCallback(refreshErr?.status || 401, refreshErr?.message || message);
+          }
+        }
+        throw refreshErr;
+      }
+    }
+
     if ((res.status === 401 || res.status === 403) && !skipAuthRedirect) {
       clearAdminSession();
       if (typeof onUnauthorizedCallback === 'function') {
@@ -151,73 +250,121 @@ export const adminClient = {
 };
 
 /**
- * Subscribe to /api/v1/admin/stream?token=... via EventSource.
- * Returns a cleanup function.
+ * Subscribe to /api/v1/admin/stream using a single-use SSE ticket fetched via
+ * POST /api/v1/admin/stream-ticket (no JWT in URLs). Re-fetches a fresh ticket
+ * whenever reconnecting. Returns a cleanup function.
  */
 export function subscribeAdminStream({ onEvent, onStatusChange }) {
-  const token = getStoredToken();
-  if (!token || typeof EventSource === 'undefined') {
+  if ((!getStoredToken() && !getStoredRefreshToken()) || typeof EventSource === 'undefined') {
     onStatusChange?.('fallback');
     return () => {};
   }
 
-  const url = `/api/v1/admin/stream?token=${encodeURIComponent(token)}`;
   let closed = false;
   let es = null;
+  let reconnectTimer = null;
+  let retryDelayMs = 3000;
 
-  try {
+  const scheduleReconnect = () => {
+    if (closed || reconnectTimer) return;
+    if (!getStoredToken() && !getStoredRefreshToken()) return;
+    const delay = retryDelayMs;
+    retryDelayMs = Math.min(15000, Math.round(retryDelayMs * 1.5));
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connect();
+    }, delay);
+  };
+
+  async function connect() {
+    if (closed) return;
+    if (!getStoredToken() && !getStoredRefreshToken()) {
+      onStatusChange?.('fallback');
+      return;
+    }
+
     onStatusChange?.('connecting');
-    es = new EventSource(url);
-
-    es.onopen = () => {
-      if (!closed) onStatusChange?.('live');
-    };
-
-    const handlePayload = (type, rawData) => {
+    try {
+      const ticketRes = await adminClient.post('/stream-ticket', {});
+      const ticket = ticketRes?.ticket;
       if (closed) return;
-      let parsed = rawData;
-      try {
-        parsed = JSON.parse(rawData);
-      } catch {
-        // keep raw string
+      if (!ticket) {
+        onStatusChange?.('fallback');
+        scheduleReconnect();
+        return;
       }
-      onEvent?.({ type, data: parsed, receivedAt: Date.now() });
-    };
 
-    es.onmessage = (e) => handlePayload('message', e.data);
+      const url = `/api/v1/admin/stream?ticket=${encodeURIComponent(ticket)}`;
+      es = new EventSource(url);
 
-    const namedEvents = [
-      'overview',
-      'stats',
-      'booking',
-      'bookings',
-      'queue',
-      'rate_limits',
-      'fraud',
-      'anomaly',
-      'health',
-      'audit',
-      'ping',
-      'heartbeat',
-      'update',
-    ];
-    namedEvents.forEach((evtName) => {
-      es.addEventListener(evtName, (e) => handlePayload(evtName, e.data));
-    });
+      es.onopen = () => {
+        if (!closed) {
+          retryDelayMs = 3000;
+          onStatusChange?.('live');
+        }
+      };
 
-    es.onerror = () => {
+      const handlePayload = (type, rawData) => {
+        if (closed) return;
+        let parsed = rawData;
+        try {
+          parsed = JSON.parse(rawData);
+        } catch {
+          // keep raw string
+        }
+        onEvent?.({ type, data: parsed, receivedAt: Date.now() });
+      };
+
+      es.onmessage = (e) => handlePayload('message', e.data);
+
+      const namedEvents = [
+        'overview',
+        'stats',
+        'booking',
+        'bookings',
+        'queue',
+        'rate_limits',
+        'fraud',
+        'anomaly',
+        'health',
+        'audit',
+        'ping',
+        'heartbeat',
+        'update',
+      ];
+      namedEvents.forEach((evtName) => {
+        es.addEventListener(evtName, (e) => handlePayload(evtName, e.data));
+      });
+
+      es.onerror = () => {
+        if (es) {
+          es.close();
+          es = null;
+        }
+        if (!closed) {
+          onStatusChange?.('fallback');
+          scheduleReconnect();
+        }
+      };
+    } catch {
       if (!closed) {
         onStatusChange?.('fallback');
+        scheduleReconnect();
       }
-    };
-  } catch {
-    onStatusChange?.('fallback');
+    }
   }
+
+  connect();
 
   return () => {
     closed = true;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
     if (es) {
       es.close();
+      es = null;
     }
   };
 }

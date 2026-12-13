@@ -1,34 +1,48 @@
 import asyncio
+from contextlib import asynccontextmanager, nullcontext
+from datetime import datetime
+import os
+from pathlib import Path
 import time
 import uuid
-from contextlib import asynccontextmanager
-from datetime import datetime
-from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import create_engine, event, func
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy import func
+from sqlalchemy.orm import Session
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from src.concurrency_controller.controller import run_controller_loop
 from src.concurrency_controller.signal_collector import accumulator
+from src.data.database import DATABASE_URL, SessionLocal, engine, is_sqlite
 from src.data.models import AnomalyAlert, Base, Booking, FraudScore, ensure_schema_updates
 from src.data.queue_client import queue_client_instance
 from src.engine import state_store
 from src.engine.booking_engine import BookingEngine
 from src.engine.config_loader import load_domain_config
-from src.gateway.auth import get_db, get_domain_lock, seed_default_users, set_session_factory
+from src.gateway.auth import (
+    get_db,
+    get_domain_lock,
+    require_admin,
+    seed_default_users,
+    set_session_factory,
+    validate_jwt_configuration,
+)
 from src.gateway.middleware import _get_redis, rate_limiter
 from src.gateway.request_schema import BookingRequest, BookingResponse
-from src.gateway.routers_v1 import admin_auth_router, admin_router, public_router
+from src.gateway.routers_v1 import (
+    admin_auth_router,
+    admin_router,
+    admin_stream_router,
+    public_router,
+)
 from src.workers.booking_worker import run_queue_worker
+from src.workers.main import run_hold_expiration_sweeper
 
-# DB Setup
-engine = create_engine("sqlite:///booking.db", connect_args={"check_same_thread": False})
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+# DB Setup (configured via src.data.database / DATABASE_URL)
+EMBEDDED_WORKERS = os.getenv("EMBEDDED_WORKERS", "true").lower() == "true"
 set_session_factory(SessionLocal)
 
 
@@ -47,31 +61,6 @@ class MetricsMiddleware(BaseHTTPMiddleware):
         return response
 
 
-@event.listens_for(engine, "connect")
-def set_sqlite_pragma(dbapi_connection, connection_record):
-    cursor = dbapi_connection.cursor()
-    cursor.execute("PRAGMA journal_mode=WAL")
-    cursor.execute("PRAGMA synchronous=NORMAL")
-    cursor.close()
-
-
-async def run_hold_expiration_sweeper(db_session_factory):
-    """Periodically transition expired pending holds to 'expired'."""
-    while True:
-        try:
-            db = db_session_factory()
-            try:
-                state_store.expire_stale_holds(db)
-                db.commit()
-            finally:
-                db.close()
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            print(f"Hold expiration sweeper error: {e}")
-        await asyncio.sleep(10)
-
-
 # Load engines at import time so both lifespan and direct TestClient(app) work
 ENGINES = {}
 config_dir = Path("config/domains")
@@ -82,6 +71,7 @@ for filepath in sorted(config_dir.glob("*.yaml")):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_jwt_configuration()
     Base.metadata.create_all(bind=engine)
     ensure_schema_updates(engine)
 
@@ -101,43 +91,49 @@ async def lifespan(app: FastAPI):
     app.state.session_local = SessionLocal
     app.state.started_at = time.time()
 
-    controller_task = asyncio.create_task(run_controller_loop(SessionLocal))
+    embedded = os.getenv("EMBEDDED_WORKERS", "true").lower() == "true"
+    all_tasks = []
+    if embedded:
+        controller_task = asyncio.create_task(run_controller_loop(SessionLocal))
 
-    WORKER_COUNT = 2
-    worker_tasks = [
-        asyncio.create_task(run_queue_worker(SessionLocal, ENGINES, i))
-        for i in range(WORKER_COUNT)
-    ]
+        WORKER_COUNT = max(1, int(os.getenv("WORKER_COUNT", "2")))
+        worker_tasks = [
+            asyncio.create_task(run_queue_worker(SessionLocal, ENGINES, i))
+            for i in range(WORKER_COUNT)
+        ]
 
-    from src.workers.fraud_worker import run_fraud_worker
-    fraud_worker_task = asyncio.create_task(run_fraud_worker(SessionLocal, ENGINES))
+        from src.workers.fraud_worker import run_fraud_worker
+        fraud_worker_task = asyncio.create_task(run_fraud_worker(SessionLocal, ENGINES))
 
-    from src.anomaly.detector import run_anomaly_detector
-    anomaly_task = asyncio.create_task(run_anomaly_detector(SessionLocal))
+        from src.anomaly.detector import run_anomaly_detector
+        anomaly_task = asyncio.create_task(run_anomaly_detector(SessionLocal))
 
-    hold_sweeper_task = asyncio.create_task(run_hold_expiration_sweeper(SessionLocal))
+        hold_sweeper_task = asyncio.create_task(run_hold_expiration_sweeper(SessionLocal))
 
-    all_tasks = [
-        controller_task,
-        *worker_tasks,
-        fraud_worker_task,
-        anomaly_task,
-        hold_sweeper_task,
-    ]
-    app.state.bg_tasks = {
-        "aimd_controller": controller_task,
-        **{f"booking_worker_{i}": t for i, t in enumerate(worker_tasks)},
-        "fraud_worker": fraud_worker_task,
-        "anomaly_detector": anomaly_task,
-        "hold_sweeper": hold_sweeper_task,
-    }
+        all_tasks = [
+            controller_task,
+            *worker_tasks,
+            fraud_worker_task,
+            anomaly_task,
+            hold_sweeper_task,
+        ]
+        app.state.bg_tasks = {
+            "aimd_controller": controller_task,
+            **{f"booking_worker_{i}": t for i, t in enumerate(worker_tasks)},
+            "fraud_worker": fraud_worker_task,
+            "anomaly_detector": anomaly_task,
+            "hold_sweeper": hold_sweeper_task,
+        }
+    else:
+        app.state.bg_tasks = {}
 
     try:
         yield
     finally:
         for task in all_tasks:
             task.cancel()
-        await asyncio.gather(*all_tasks, return_exceptions=True)
+        if all_tasks:
+            await asyncio.gather(*all_tasks, return_exceptions=True)
 
 
 app = FastAPI(title="Booking Middleware Platform", lifespan=lifespan)
@@ -171,6 +167,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 # Mount /api/v1 routers
 app.include_router(public_router)
 app.include_router(admin_auth_router)
+app.include_router(admin_stream_router)
 app.include_router(admin_router)
 
 
@@ -214,7 +211,7 @@ async def reserve(booking: BookingRequest, request: Request, db: Session = Depen
 
     # 4. Reserve booking
     domain_engine = ENGINES[booking.domain]
-    domain_lock = get_domain_lock(booking.domain)
+    domain_lock = get_domain_lock(booking.domain) if is_sqlite(db.get_bind()) else nullcontext()
     try:
         with domain_lock:
             new_booking = domain_engine.reserve(
@@ -327,7 +324,7 @@ def cancel(booking_id: uuid.UUID, request: Request, db: Session = Depends(get_db
 # ──────────────────────────────────────────
 
 
-@app.get("/admin/stats")
+@app.get("/admin/stats", dependencies=[Depends(require_admin)])
 def admin_stats(db: Session = Depends(get_db)):
     """Aggregated booking stats per domain + system-wide counts."""
     now_naive = datetime.utcnow()
@@ -376,7 +373,7 @@ def admin_stats(db: Session = Depends(get_db)):
     return {"domains": per_domain, "total_bookings": total_all}
 
 
-@app.get("/admin/rate-limits")
+@app.get("/admin/rate-limits", dependencies=[Depends(require_admin)])
 def admin_rate_limits():
     """Read current rate limit counters and adaptive limits from Redis."""
     r = _get_redis()
@@ -384,7 +381,7 @@ def admin_rate_limits():
     return {"rate_limits": counters}
 
 
-@app.get("/admin/fraud-scores")
+@app.get("/admin/fraud-scores", dependencies=[Depends(require_admin)])
 def admin_fraud_scores(db: Session = Depends(get_db)):
     rows = db.query(FraudScore).order_by(FraudScore.created_at.desc()).limit(100).all()
     return [
@@ -401,7 +398,7 @@ def admin_fraud_scores(db: Session = Depends(get_db)):
     ]
 
 
-@app.get("/admin/anomaly-alerts")
+@app.get("/admin/anomaly-alerts", dependencies=[Depends(require_admin)])
 def admin_anomaly_alerts(db: Session = Depends(get_db)):
     rows = db.query(AnomalyAlert).order_by(AnomalyAlert.detected_at.desc()).limit(100).all()
     return [
@@ -417,7 +414,7 @@ def admin_anomaly_alerts(db: Session = Depends(get_db)):
     ]
 
 
-@app.get("/admin/queue-status")
+@app.get("/admin/queue-status", dependencies=[Depends(require_admin)])
 async def admin_queue_status():
     """Return per-domain queue depths."""
     domains = list(ENGINES.keys()) + ["fraud_scoring"]
@@ -430,7 +427,7 @@ async def admin_queue_status():
     return {"queues": depths, "total_depth": sum(depths.values())}
 
 
-@app.get("/admin/bookings")
+@app.get("/admin/bookings", dependencies=[Depends(require_admin)])
 def admin_bookings(db: Session = Depends(get_db)):
     rows = db.query(Booking).order_by(Booking.created_at.desc()).limit(200).all()
     return [
@@ -502,13 +499,28 @@ if customer_dist_dir.is_dir():
     @app.get("/book/{rest_of_path:path}", include_in_schema=False)
     def serve_customer_booking_spa(rest_of_path: str):
         return FileResponse(str(customer_dist_dir / "index.html"))
-elif apps_dir.is_dir():
-    @app.get("/", include_in_schema=False)
-    def root_redirect():
-        return RedirectResponse(url="/apps/index.html")
+_LEGACY_APP_REDIRECTS = {
+    "/apps": "/",
+    "/apps/": "/",
+    "/apps/index.html": "/",
+    "/apps/admin-dashboard": "/admin/",
+    "/apps/admin-dashboard/": "/admin/",
+    "/apps/admin-dashboard/index.html": "/admin/",
+    "/apps/seat-booking-vendor": "/book/seat_booking",
+    "/apps/seat-booking-vendor/": "/book/seat_booking",
+    "/apps/seat-booking-vendor/index.html": "/book/seat_booking",
+    "/apps/capacity-booking-vendor": "/book/capacity_booking",
+    "/apps/capacity-booking-vendor/": "/book/capacity_booking",
+    "/apps/capacity-booking-vendor/index.html": "/book/capacity_booking",
+}
 
-if apps_dir.is_dir():
-    app.mount("/apps", StaticFiles(directory=str(apps_dir), html=True), name="apps")
+for _legacy_path, _target_url in _LEGACY_APP_REDIRECTS.items():
+    def _make_redirect(dest: str):
+        def _redirect():
+            return RedirectResponse(url=dest, status_code=307)
+        return _redirect
+
+    app.add_api_route(_legacy_path, _make_redirect(_target_url), methods=["GET"], include_in_schema=False)
 
 
 @app.get("/favicon.ico", include_in_schema=False)

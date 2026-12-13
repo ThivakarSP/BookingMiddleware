@@ -14,8 +14,10 @@ Static scopes (per_ip, per_user) always use the YAML defaults.
 """
 
 import os
+import threading
+import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import redis
 import yaml
@@ -30,6 +32,61 @@ with open(_CONFIG_PATH, "r") as f:
     RATE_LIMIT_CONFIG: Dict[str, Any] = yaml.safe_load(f)
 
 _redis: Optional[redis.Redis] = None
+_auth_rl_lock = threading.Lock()
+_auth_rl_mem: Dict[str, List[float]] = {}
+
+
+def reset_auth_rate_limits() -> None:
+    """Clear in-memory auth rate limit counters (useful in isolated tests)."""
+    with _auth_rl_lock:
+        _auth_rl_mem.clear()
+
+
+def enforce_auth_rate_limit(
+    request: Request,
+    action: str,
+    max_attempts: int = 20,
+    window_secs: int = 60,
+) -> None:
+    """
+    Rate-limit auth endpoints per IP and action using Redis, with an in-memory
+    sliding-window fallback when Redis is unavailable.
+    """
+    ip_addr = request.client.host if request.client else "127.0.0.1"
+    redis_key = f"rl:auth:{action}:{ip_addr}"
+
+    try:
+        r = _get_redis()
+        pipe = r.pipeline()
+        pipe.incr(redis_key)
+        pipe.ttl(redis_key)
+        count, ttl = pipe.execute()
+        if ttl < 0:
+            r.expire(redis_key, window_secs)
+        if count > max_attempts:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Too many {action} attempts. Please try again later.",
+            )
+        return
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+
+    now = time.time()
+    mem_key = f"{action}:{ip_addr}"
+    with _auth_rl_lock:
+        timestamps = [t for t in _auth_rl_mem.get(mem_key, []) if now - t < window_secs]
+        timestamps.append(now)
+        _auth_rl_mem[mem_key] = timestamps
+        count = len(timestamps)
+
+    if count > max_attempts:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many {action} attempts. Please try again later.",
+        )
 
 
 def _get_redis() -> redis.Redis:

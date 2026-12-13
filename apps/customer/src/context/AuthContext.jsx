@@ -1,5 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { authApi, usersApi, getStoredToken, setStoredToken } from '../api/client';
+import {
+  authApi,
+  clearAuthStorage,
+  getStoredToken,
+  setStoredRefreshToken,
+  setStoredToken,
+  subscribeAuthChange,
+  usersApi,
+} from '../api/client';
 
 const AuthContext = createContext({
   user: null,
@@ -30,13 +38,26 @@ export function AuthProvider({ children }) {
       setUser(me?.user || me);
       return me?.user || me;
     } catch {
-      setStoredToken('');
+      clearAuthStorage();
       setToken('');
       setUser(null);
       return null;
     } finally {
       setLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = subscribeAuthChange(({ token: nextToken, user: nextUser, cleared }) => {
+      if (cleared) {
+        setToken('');
+        setUser(null);
+      } else {
+        if (nextToken) setToken(nextToken);
+        if (nextUser) setUser(nextUser);
+      }
+    });
+    return unsubscribe;
   }, []);
 
   useEffect(() => {
@@ -54,6 +75,9 @@ export function AuthProvider({ children }) {
       setStoredToken(accessToken);
       setToken(accessToken);
     }
+    if (res.refresh_token) {
+      setStoredRefreshToken(res.refresh_token);
+    }
     const profile = res.user || (await authApi.me());
     setUser(profile);
     return profile;
@@ -66,13 +90,16 @@ export function AuthProvider({ children }) {
       setStoredToken(accessToken);
       setToken(accessToken);
     }
+    if (res.refresh_token) {
+      setStoredRefreshToken(res.refresh_token);
+    }
     const profile = res.user || (await authApi.me());
     setUser(profile);
     return profile;
   }, []);
 
   const logout = useCallback(() => {
-    setStoredToken('');
+    clearAuthStorage();
     setToken('');
     setUser(null);
   }, []);

@@ -62,8 +62,18 @@ class UserResponse(BaseModel):
 
 class TokenResponse(BaseModel):
     access_token: str
+    refresh_token: Optional[str] = None
     token_type: str = "bearer"
     user: UserResponse
+
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str = Field(..., min_length=10)
+
+
+class StreamTicketResponse(BaseModel):
+    ticket: str
+    expires_in: int = 60
 
 
 class AdminUserUpdate(BaseModel):
@@ -78,6 +88,20 @@ class PaymentRequest(BaseModel):
     amount: Optional[float] = Field(default=None, ge=0.0)
     currency: str = "USD"
     provider_ref: Optional[str] = None
+
+
+class PaymentIntentRequest(BaseModel):
+    payment_method: str = "card"
+    currency: str = "USD"
+    amount: Optional[float] = Field(default=None, ge=0.0)
+
+
+class PaymentWebhookRequest(BaseModel):
+    booking_id: uuid.UUID
+    provider_ref: str = Field(..., min_length=1, max_length=255)
+    status: Literal["verified", "failed"] = "verified"
+    amount: Optional[float] = Field(default=None, ge=0.0)
+    currency: str = "USD"
 
 
 class RescheduleRequest(BaseModel):

@@ -12,7 +12,14 @@ from src.concurrency_controller.signal_collector import accumulator
 from src.data.models import Base, Booking, ensure_schema_updates
 from src.engine.booking_engine import BookingEngine
 from src.gateway.api import ENGINES, app
-from src.gateway.auth import get_db, seed_default_users, set_session_factory
+from src.gateway.auth import (
+    create_access_token,
+    get_db,
+    seed_default_users,
+    set_session_factory,
+    validate_jwt_configuration,
+)
+from src.gateway.middleware import _get_redis, reset_auth_rate_limits
 
 
 @pytest.fixture(autouse=True)
@@ -63,6 +70,13 @@ def isolated_client(tmp_path: Path, monkeypatch):
     # Isolate DB and bypass external Redis/RabbitMQ side effects for deterministic tests
     monkeypatch.setattr("src.gateway.routers_v1.rate_limiter", lambda *a, **kw: None)
     monkeypatch.setattr("src.gateway.routers_v1.queue_client_instance.async_enqueue", _noop_enqueue)
+    reset_auth_rate_limits()
+    try:
+        r = _get_redis()
+        for k in r.keys("rl:auth:*"):
+            r.delete(k)
+    except Exception:
+        pass
 
     prev_factory = app.state.session_local
     prev_engines = dict(app.state.engines)
@@ -408,3 +422,420 @@ def test_concurrent_capacity_and_inventory_never_exceed_max_allowed(isolated_cli
         assert total_inv_qty <= 15
     finally:
         db.close()
+
+
+def test_legacy_admin_endpoints_require_admin_auth(isolated_client):
+    client, _ = isolated_client
+    cust_token = _login(client, "customer@adaptivebooking.io", "Customer@1234", admin=False)
+    admin_token = _login(client, "admin@adaptivebooking.io", "Admin@1234", admin=True)
+
+    legacy_paths = [
+        "/admin/stats",
+        "/admin/rate-limits",
+        "/admin/fraud-scores",
+        "/admin/anomaly-alerts",
+        "/admin/queue-status",
+        "/admin/bookings",
+    ]
+    for path in legacy_paths:
+        assert client.get(path).status_code == 401, f"Expected 401 unauth on {path}"
+        assert (
+            client.get(path, headers={"Authorization": f"Bearer {cust_token}"}).status_code == 403
+        ), f"Expected 403 customer on {path}"
+        resp = client.get(path, headers={"Authorization": f"Bearer {admin_token}"})
+        assert resp.status_code == 200, f"Expected 200 admin on {path}, got {resp.status_code}: {resp.text}"
+
+
+def test_admin_sse_single_use_ticket_and_rejects_jwt_in_url(isolated_client, monkeypatch):
+    import asyncio
+
+    client, _ = isolated_client
+    cust_token = _login(client, "customer@adaptivebooking.io", "Customer@1234", admin=False)
+    admin_token = _login(client, "admin@adaptivebooking.io", "Admin@1234", admin=True)
+
+    # Ticket issuance requires admin
+    assert client.post("/api/v1/admin/stream-ticket").status_code == 401
+    assert (
+        client.post(
+            "/api/v1/admin/stream-ticket",
+            headers={"Authorization": f"Bearer {cust_token}"},
+        ).status_code
+        == 403
+    )
+
+    ticket_resp = client.post(
+        "/api/v1/admin/stream-ticket",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert ticket_resp.status_code == 200, ticket_resp.text
+    ticket = ticket_resp.json()["ticket"]
+    assert ticket_resp.json()["expires_in"] == 60
+
+    # JWT passed in ?token= URL query param must be rejected
+    assert client.get(f"/api/v1/admin/stream?token={admin_token}").status_code == 401
+    assert client.get("/api/v1/admin/stream").status_code == 401
+
+    # End the infinite SSE stream cleanly after the first emitted telemetry event
+    async def _stop_after_first_event(_seconds: float):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr("src.gateway.routers_v1.asyncio.sleep", _stop_after_first_event)
+
+    sse_resp = client.get(f"/api/v1/admin/stream?ticket={ticket}")
+    assert sse_resp.status_code == 200
+    assert "text/event-stream" in sse_resp.headers.get("content-type", "")
+    assert sse_resp.text.startswith("data:")
+
+    # Reusing the same ticket is rejected (single-use)
+    assert client.get(f"/api/v1/admin/stream?ticket={ticket}").status_code == 401
+
+
+def test_refresh_token_rotation_and_reuse_rejection(isolated_client):
+    client, _ = isolated_client
+
+    # Customer login issues both access_token and refresh_token
+    login_resp = client.post(
+        "/api/v1/auth/login",
+        json={"email": "customer@adaptivebooking.io", "password": "Customer@1234"},
+    )
+    assert login_resp.status_code == 200
+    body = login_resp.json()
+    refresh_1 = body["refresh_token"]
+    assert refresh_1
+
+    # Refresh token cannot be used as Bearer access token
+    assert (
+        client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {refresh_1}"}).status_code
+        == 401
+    )
+
+    # Customer refresh token cannot be used on admin refresh
+    assert (
+        client.post("/api/v1/admin/auth/refresh", json={"refresh_token": refresh_1}).status_code
+        == 403
+    )
+
+    # Refresh rotates tokens (re-login first because admin refresh consumed refresh_1's jti!)
+    login_resp_2 = client.post(
+        "/api/v1/auth/login",
+        json={"email": "customer@adaptivebooking.io", "password": "Customer@1234"},
+    )
+    refresh_a = login_resp_2.json()["refresh_token"]
+
+    rot = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_a})
+    assert rot.status_code == 200, rot.text
+    refresh_b = rot.json()["refresh_token"]
+    assert refresh_b and refresh_b != refresh_a
+    assert (
+        client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {rot.json()['access_token']}"},
+        ).status_code
+        == 200
+    )
+
+    # Reusing rotated refresh_a must fail with 401
+    reuse = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_a})
+    assert reuse.status_code == 401
+
+    # Admin refresh token rotation works & rejects reuse
+    admin_login = client.post(
+        "/api/v1/admin/auth/login",
+        json={"email": "admin@adaptivebooking.io", "password": "Admin@1234"},
+    )
+    assert admin_login.status_code == 200
+    adm_ref_1 = admin_login.json()["refresh_token"]
+    adm_rot = client.post("/api/v1/admin/auth/refresh", json={"refresh_token": adm_ref_1})
+    assert adm_rot.status_code == 200, adm_rot.text
+    assert adm_rot.json()["refresh_token"] != adm_ref_1
+    assert (
+        client.post("/api/v1/admin/auth/refresh", json={"refresh_token": adm_ref_1}).status_code
+        == 401
+    )
+
+
+def test_auth_endpoints_rate_limited(isolated_client):
+    client, _ = isolated_client
+    for i in range(20):
+        resp = client.post(
+            "/api/v1/auth/login",
+            json={"email": "customer@adaptivebooking.io", "password": "wrong-password"},
+        )
+        assert resp.status_code == 401, f"Attempt {i + 1} returned {resp.status_code}"
+
+    throttled = client.post(
+        "/api/v1/auth/login",
+        json={"email": "customer@adaptivebooking.io", "password": "wrong-password"},
+    )
+    assert throttled.status_code == 429
+
+
+def test_production_jwt_secret_guard(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.delenv("JWT_SECRET", raising=False)
+    with pytest.raises(RuntimeError, match="JWT_SECRET"):
+        validate_jwt_configuration()
+
+    with pytest.raises(RuntimeError, match="JWT_SECRET"):
+        create_access_token({"sub": "user-1"})
+
+    monkeypatch.setenv("JWT_SECRET", "dev-insecure-booking-middleware-secret-change-in-prod")
+    with pytest.raises(RuntimeError, match="JWT_SECRET"):
+        validate_jwt_configuration()
+
+    monkeypatch.setenv("JWT_SECRET", "prod-strong-secret-key-987654321")
+    assert validate_jwt_configuration() == "prod-strong-secret-key-987654321"
+    token = create_access_token({"sub": "user-1"})
+    assert token.count(".") == 2
+
+
+def test_create_db_engine_sqlite_and_postgres_config(tmp_path: Path, monkeypatch):
+    from src.data import database
+
+    sqlite_url = f"sqlite:///{tmp_path / 'db_cfg_test.db'}"
+    eng = database.create_db_engine(sqlite_url)
+    try:
+        assert database.is_sqlite(eng) is True
+        assert database.is_sqlite(sqlite_url) is True
+        with eng.connect() as conn:
+            mode = conn.exec_driver_sql("PRAGMA journal_mode").scalar()
+            assert str(mode).lower() == "wal"
+    finally:
+        eng.dispose()
+
+    captured = {}
+
+    def _fake_create_engine(url, **kwargs):
+        captured["url"] = url
+        captured["kwargs"] = kwargs
+        return "FAKE_PG_ENGINE"
+
+    monkeypatch.setattr(database, "create_engine", _fake_create_engine)
+    pg_url = "postgres://user:pass@localhost:5432/bookings"
+    assert database.is_sqlite(pg_url) is False
+    pg_eng = database.create_db_engine(pg_url)
+    assert pg_eng == "FAKE_PG_ENGINE"
+    assert captured["url"].startswith("postgresql")
+    assert captured["kwargs"].get("pool_pre_ping") is True
+
+
+def test_alembic_upgrade_head_on_fresh_sqlite_db(tmp_path: Path):
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import inspect
+    import os
+
+    db_file = tmp_path / "alembic_fresh.db"
+    db_url = f"sqlite:///{db_file}"
+
+    prev_db_url = os.environ.get("DATABASE_URL")
+    os.environ["DATABASE_URL"] = db_url
+    try:
+        cfg = Config("alembic.ini")
+        command.upgrade(cfg, "head")
+    finally:
+        if prev_db_url is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = prev_db_url
+
+    check_eng = create_engine(db_url)
+    try:
+        inspector = inspect(check_eng)
+        tables = set(inspector.get_table_names())
+        expected_tables = {
+            "bookings",
+            "rate_limit_states",
+            "fraud_scores",
+            "anomaly_alerts",
+            "users",
+            "payments",
+            "audit_logs",
+            "alembic_version",
+        }
+        assert expected_tables.issubset(tables)
+        booking_cols = {col["name"] for col in inspector.get_columns("bookings")}
+        assert {"quantity", "idempotency_key"}.issubset(booking_cols)
+    finally:
+        check_eng.dispose()
+
+
+def test_acquire_resource_xact_lock_postgresql():
+    from types import SimpleNamespace
+    from src.engine.state_store import acquire_resource_xact_lock
+
+    executed = []
+
+    class _FakeSession:
+        bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+        def execute(self, stmt, params=None):
+            executed.append((str(stmt), params))
+
+    acquire_resource_xact_lock(_FakeSession(), "seat_booking", "A-1")
+    assert len(executed) == 1
+    assert "pg_advisory_xact_lock" in executed[0][0]
+    assert executed[0][1] == {"lock_key": "seat_booking:A-1"}
+
+
+def test_system_health_reports_standalone_worker_heartbeat(isolated_client, monkeypatch):
+    import json
+    import time
+
+    client, _ = isolated_client
+    admin_token = _login(client, "admin@adaptivebooking.io", "Admin@1234", admin=True)
+
+    hb_payload = json.dumps({"pid": 4242, "ts": time.time(), "worker_count": 3})
+
+    class _FakeRedis:
+        def ping(self):
+            return True
+
+        def get(self, key):
+            return hb_payload if key == "worker:heartbeat" else None
+
+    monkeypatch.setenv("EMBEDDED_WORKERS", "false")
+    monkeypatch.setattr("src.gateway.routers_v1._get_redis", lambda: _FakeRedis())
+
+    resp = client.get(
+        "/api/v1/admin/system/health",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["database"]["dialect"] == "sqlite"
+    assert body["services"]["database"]["dialect"] == "sqlite"
+    assert body["workers"]["mode"] == "standalone"
+    assert body["workers"]["heartbeat_present"] is True
+    assert body["workers"]["heartbeat"]["pid"] == 4242
+    assert body["workers"]["standalone_worker"]["status"] == "running"
+
+
+def test_payment_intent_and_hmac_webhook_verification(isolated_client, monkeypatch):
+    import hashlib
+    import hmac
+    import json
+
+    monkeypatch.setenv("PAYMENT_WEBHOOK_SECRET", "test-webhook-secret-xyz")
+    client, SessionLocal = isolated_client
+    cust_token = _login(client, "customer@adaptivebooking.io", "Customer@1234", admin=False)
+    headers = {"Authorization": f"Bearer {cust_token}"}
+
+    # Reserve a booking requiring payment
+    res = client.post(
+        "/api/v1/bookings",
+        json={"domain": "seat_booking", "resource_id": "A-8"},
+        headers=headers,
+    )
+    assert res.status_code == 200, res.text
+    booking_id = res.json()["booking_id"]
+
+    # Create payment intent
+    pi_resp = client.post(
+        f"/api/v1/bookings/{booking_id}/payment-intent",
+        json={"payment_method": "card", "currency": "USD"},
+        headers=headers,
+    )
+    assert pi_resp.status_code == 200, pi_resp.text
+    pi = pi_resp.json()
+    assert pi["status"] == "pending"
+    assert pi["amount"] == 150.0  # VIP Front row A
+    assert pi["provider_ref"].startswith("pi_")
+    expected_canonical_sig = hmac.new(
+        b"test-webhook-secret-xyz",
+        f"{booking_id}:{pi['provider_ref']}:{pi['amount']:.2f}:USD".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    assert pi["hmac_signature"] == expected_canonical_sig
+
+    webhook_body = {
+        "booking_id": booking_id,
+        "provider_ref": pi["provider_ref"],
+        "status": "verified",
+        "amount": pi["amount"],
+        "currency": "USD",
+    }
+
+    # Missing or invalid signature must return 401
+    assert client.post("/api/v1/payments/webhook", json=webhook_body).status_code == 401
+    assert (
+        client.post(
+            "/api/v1/payments/webhook",
+            json=webhook_body,
+            headers={"X-Webhook-Signature": "deadbeef0000"},
+        ).status_code
+        == 401
+    )
+
+    # Valid canonical HMAC-SHA256 signature from payment-intent commits booking & verifies payment
+    ok_resp = client.post(
+        "/api/v1/payments/webhook",
+        json=webhook_body,
+        headers={"X-Webhook-Signature": pi["hmac_signature"]},
+    )
+    assert ok_resp.status_code == 200, ok_resp.text
+    ok_data = ok_resp.json()
+    assert ok_data["status"] == "confirmed"
+    assert ok_data["payment"]["status"] == "verified"
+
+    # Raw-body sha256=<hex> signature is also accepted for a second booking
+    res2 = client.post(
+        "/api/v1/bookings",
+        json={"domain": "seat_booking", "resource_id": "A-9"},
+        headers=headers,
+    )
+    assert res2.status_code == 200, res2.text
+    booking_id_2 = res2.json()["booking_id"]
+    pi2 = client.post(
+        f"/api/v1/bookings/{booking_id_2}/payment-intent",
+        json={"payment_method": "card", "currency": "USD"},
+        headers=headers,
+    ).json()
+    webhook_body_2 = {
+        "booking_id": booking_id_2,
+        "provider_ref": pi2["provider_ref"],
+        "status": "verified",
+        "amount": pi2["amount"],
+        "currency": "USD",
+    }
+    raw_bytes = json.dumps(webhook_body_2).encode("utf-8")
+    valid_sig = hmac.new(b"test-webhook-secret-xyz", raw_bytes, hashlib.sha256).hexdigest()
+    ok_resp_2 = client.post(
+        "/api/v1/payments/webhook",
+        content=raw_bytes,
+        headers={
+            "Content-Type": "application/json",
+            "X-Webhook-Signature": f"sha256={valid_sig}",
+        },
+    )
+    assert ok_resp_2.status_code == 200, ok_resp_2.text
+    assert ok_resp_2.json()["status"] == "confirmed"
+    assert ok_resp_2.json()["payment"]["status"] == "verified"
+
+    # AuditLog recorded for webhook
+    from src.data.models import AuditLog
+
+    db = SessionLocal()
+    try:
+        audit = (
+            db.query(AuditLog)
+            .filter(AuditLog.action == "payment.webhook_verified", AuditLog.target_id == booking_id)
+            .first()
+        )
+        assert audit is not None
+    finally:
+        db.close()
+
+
+def test_legacy_apps_redirects(isolated_client):
+    client, _ = isolated_client
+    expected = {
+        "/apps/index.html": "/",
+        "/apps/admin-dashboard/": "/admin/",
+        "/apps/seat-booking-vendor/": "/book/seat_booking",
+        "/apps/capacity-booking-vendor/": "/book/capacity_booking",
+    }
+    for old_path, target in expected.items():
+        resp = client.get(old_path, follow_redirects=False)
+        assert resp.status_code in (302, 307), f"{old_path} returned {resp.status_code}"
+        assert resp.headers.get("location") == target

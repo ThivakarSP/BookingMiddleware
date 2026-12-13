@@ -2,9 +2,11 @@ import { createContext, useContext, useEffect, useState, useCallback } from 'rea
 import {
   adminClient,
   clearAdminSession,
+  getStoredRefreshToken,
   getStoredToken,
   getStoredUser,
   setAdminSession,
+  setSessionUpdateHandler,
   setUnauthorizedHandler,
 } from '../api/adminClient';
 import { navigate } from '../utils/router';
@@ -14,7 +16,7 @@ const AdminAuthContext = createContext(null);
 export function AdminAuthProvider({ children }) {
   const [token, setToken] = useState(() => getStoredToken());
   const [user, setUser] = useState(() => getStoredUser());
-  const [checking, setChecking] = useState(() => Boolean(getStoredToken()));
+  const [checking, setChecking] = useState(() => Boolean(getStoredToken() || getStoredRefreshToken()));
   const [authError, setAuthError] = useState('');
 
   const logout = useCallback((reason = '') => {
@@ -31,13 +33,18 @@ export function AdminAuthProvider({ children }) {
     setUnauthorizedHandler((_status, msg) => {
       logout(msg || 'Admin session expired or unauthorized');
     });
+    setSessionUpdateHandler((newToken, newUser) => {
+      setToken(newToken || '');
+      if (newUser) setUser(newUser);
+    });
   }, [logout]);
 
   useEffect(() => {
     let cancelled = false;
     async function verifySession() {
       const currentToken = getStoredToken();
-      if (!currentToken) {
+      const currentRefresh = getStoredRefreshToken();
+      if (!currentToken && !currentRefresh) {
         setChecking(false);
         return;
       }
@@ -47,10 +54,11 @@ export function AdminAuthProvider({ children }) {
         if (!userObj || userObj.role !== 'admin') {
           throw new Error('Administrator privileges required');
         }
+        const activeToken = getStoredToken();
         if (!cancelled) {
-          setAdminSession(currentToken, userObj);
+          setAdminSession(activeToken, userObj);
           setUser(userObj);
-          setToken(currentToken);
+          setToken(activeToken);
           setAuthError('');
         }
       } catch (err) {
@@ -78,6 +86,7 @@ export function AdminAuthProvider({ children }) {
       { skipAuthRedirect: true }
     );
     const accessToken = data?.access_token || data?.token;
+    const refreshToken = data?.refresh_token || '';
     const userObj = data?.user || {
       id: data?.user_id || data?.id,
       email: data?.email || email.trim(),
@@ -92,7 +101,7 @@ export function AdminAuthProvider({ children }) {
       throw new Error('Access denied: only admin accounts may sign in to the Operations Console.');
     }
 
-    setAdminSession(accessToken, userObj);
+    setAdminSession(accessToken, userObj, refreshToken);
     setToken(accessToken);
     setUser(userObj);
     return userObj;

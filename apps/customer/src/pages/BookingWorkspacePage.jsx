@@ -158,7 +158,7 @@ export function BookingWorkspacePage({ domainName }) {
           try {
             const payload = JSON.parse(event.data);
             if (payload && (payload.items || payload.summary)) {
-              setAvailability((prev) => ({ ...(prev || {}), ...payload }));
+              setAvailability((prev) => ({ ...prev, ...payload }));
             }
           } catch {
             // ignore heartbeat/non-JSON comments

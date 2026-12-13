@@ -11,7 +11,8 @@ A concurrency-safe, domain-agnostic **ticket & resource booking middleware** bui
 - **Overflow Queuing**: Rate-limited requests are buffered in RabbitMQ (`202 Accepted` + `message_id`) and drained asynchronously by `booking_worker` rather than dropped.
 - **Two-Stage Fraud Detection**: Synchronous rule-based pre-filter (`config/fraud_rules.yaml`) + async Gemini 2.5 Flash LLM deep scoring (`src/fraud_scoring/llm_scorer.py`) that cancels high-risk holds (`risk_score >= 0.8`).
 - **Statistical Anomaly Detection**: Rolling-window `μ + 3σ` detector (`config/anomaly_rules.yaml`) across volume, user concentration, resource concentration, and user velocity.
-- **RBAC v1 API & Real-Time SSE**: JWT-authenticated `/api/v1/*` public API, role-gated `/api/v1/admin/*` API, legacy `/bookings` & `/admin/*` compatibility routes, and Server-Sent Events (SSE) streams for live availability and admin telemetry.
+- **RBAC v1 API, Auth Hardening & Real-Time SSE**: Short-lived JWT access tokens (`1800s`) with single-use rotating refresh tokens, production `JWT_SECRET` startup guard, rate-limited auth endpoints, `require_admin` RBAC across both `/api/v1/admin/*` and legacy `/admin/*`, and single-use SSE ticket streaming (`POST /api/v1/admin/stream-ticket`).
+- **Production Database & Worker Decoupling**: Configurable `DATABASE_URL` supporting SQLite (WAL, local default) and PostgreSQL (`psycopg` + `pg_advisory_xact_lock` + `with_for_update()`), Alembic migrations, and standalone worker process mode (`EMBEDDED_WORKERS=false` + `python -m src.workers.main`).
 
 ---
 
@@ -67,10 +68,12 @@ Legacy Clients ────┘                   │
 
 | Path | Role |
 |---|---|
-| `src/gateway/api.py` | FastAPI app, lifespan workers, legacy routes, built SPA mounts |
-| `src/gateway/routers_v1.py` | `/api/v1` public, `/api/v1/admin/auth`, `/api/v1/admin/*` RBAC & SSE routes |
-| `src/gateway/auth.py` | PBKDF2 password hashing, HS256 JWT tokens, `require_admin` RBAC, seed users |
-| `src/gateway/middleware.py` | Redis-backed 4-scope sliding-window rate limiter |
+| `src/gateway/api.py` | FastAPI app, lifespan workers (`EMBEDDED_WORKERS`), legacy routes/redirects, built SPA mounts |
+| `src/gateway/routers_v1.py` | `/api/v1` public, `/api/v1/admin/auth`, `/api/v1/admin/*` RBAC, HMAC webhooks & SSE routes |
+| `src/gateway/auth.py` | PBKDF2 hashing, HS256 access/refresh JWTs, SSE tickets, `require_admin`, `JWT_SECRET` prod guard |
+| `src/gateway/middleware.py` | Redis-backed 4-scope booking rate limiter + auth endpoint rate limiter (`enforce_auth_rate_limit`) |
+| `src/data/database.py` | `DATABASE_URL` engine factory (SQLite WAL vs PostgreSQL `pool_pre_ping`) |
+| `src/workers/main.py` | Standalone worker entrypoint (`python -m src.workers.main`) with Redis `worker:heartbeat` |
 | `src/engine/booking_engine.py` | Strategy-delegating engine (`reserve`, `commit`, `cancel`, `reschedule`, `get_availability`) |
 | `src/engine/strategies.py` | 5 `BookingStrategy` implementations (`Seat`, `Capacity`, `Inventory`, `Slot`, `Resource`) |
 | `src/engine/domain_adapter.py` | Pydantic `DomainConfig` schema with `unit_type` -> `booking_type` inference |
@@ -114,20 +117,39 @@ cp .env.example .env
 ```
 
 Key variables in `.env`:
+- `DATABASE_URL` — `sqlite:///booking.db` (local default) or `postgresql+psycopg://...` (install with `pip install -e ".[postgres,dev]"`)
+- `APP_ENV` / `JWT_SECRET` — set `APP_ENV=production` and a strong non-default `JWT_SECRET` in production (startup fails fast otherwise)
+- `EMBEDDED_WORKERS` / `WORKER_COUNT` — `true` (default, runs workers inside FastAPI lifespan) or `false` to run standalone `python -m src.workers.main`
+- `PAYMENT_WEBHOOK_SECRET` — HMAC-SHA256 secret for `POST /api/v1/payments/webhook` signature verification
 - `GEMINI_API_KEY` — optional Gemini API key for Stage 2 LLM fraud scoring (falls back to mock `0.0` score if unset)
 - `RATE_LIMIT_STRATEGY` — `static` (default) or `adaptive` (enables the AIMD loop)
 - `RABBITMQ_URL` — `amqp://guest:guest@localhost:5672/`
 - `REDIS_URL` — `redis://localhost:6379/0`
 
-### 3. Start Redis & RabbitMQ (Docker Compose)
+### 3. Database Migrations & Production Deployment
+
+Run Alembic migrations before starting against a new or upgraded database:
 
 ```bash
-docker-compose up -d redis rabbitmq
+alembic upgrade head
 ```
 
-*(Or run the full stack in containers with `docker-compose up --build`.)*
+For multi-replica / production deployments:
+- **PostgreSQL**: install `pip install -e ".[postgres]"` and point `DATABASE_URL` at PostgreSQL; `src/engine/state_store.py` uses `pg_advisory_xact_lock` + `SELECT ... FOR UPDATE` for cross-replica concurrency safety.
+- **Standalone Workers**: set `EMBEDDED_WORKERS=false` on the API server and run workers separately via `python -m src.workers.main` (publishes Redis `worker:heartbeat` telemetry monitored by `/api/v1/admin/system/health`).
+- **Docker Compose & Multi-Stage `Dockerfile`**: `Dockerfile` builds both `apps/customer` and `apps/admin` (`dist/`) in Node 20 and bundles them into Python 3.11. `docker-compose.yml` orchestrates `postgres`, `redis`, `rabbitmq`, `migrate` (`alembic upgrade head`), `api` (`EMBEDDED_WORKERS=false`), and `worker` (`python -m src.workers.main`).
 
-### 4. Build the Customer & Admin Frontends
+### 4. Start Local Infrastructure (Docker Compose)
+
+```bash
+# Local dev (SQLite + Redis + RabbitMQ):
+docker-compose up -d redis rabbitmq
+
+# Or full production-style stack (Postgres + migrate + API + standalone worker):
+docker-compose up --build
+```
+
+### 5. Build the Customer & Admin Frontends
 
 FastAPI automatically serves the compiled `dist/` bundles when present:
 
@@ -141,7 +163,7 @@ cd apps/admin && npm install && npm run build && cd ../..
 
 *(For frontend HMR during development, run `npm run dev` in `apps/customer` on `:5173` or `apps/admin` on `:5174`.)*
 
-### 5. Start the FastAPI Server
+### 6. Start the FastAPI Server
 
 ```bash
 uvicorn src.gateway.api:app --host 127.0.0.1 --port 8000
@@ -201,18 +223,31 @@ Separate SPA mounted at `/admin/` with its own login (`/admin/login` via `/api/v
 
 ## API Namespaces & SSE Streams
 
+### Auth, RBAC & Security Controls
+
+- **Short-lived Access & Rotating Refresh Tokens**: `/api/v1/auth/register`, `/api/v1/auth/login`, and `/api/v1/admin/auth/login` issue 30-minute access tokens (`ACCESS_TOKEN_EXPIRY_SECS=1800`) and 7-day single-use refresh tokens (`REFRESH_TOKEN_EXPIRY_SECS=604800`). Clients rotate tokens via `POST /api/v1/auth/refresh` and `POST /api/v1/admin/auth/refresh`; reusing a revoked refresh token returns `401`.
+- **Auth Rate Limiting**: `/api/v1/auth/{register,login,refresh}` and `/api/v1/admin/auth/{login,refresh}` are protected by `enforce_auth_rate_limit` (`20` attempts / `60s` per IP, returning `429`).
+- **Production `JWT_SECRET` Guard**: When `APP_ENV` or `ENV` is `production`/`prod`, startup and token operations fail fast if `JWT_SECRET` is unset or matches the dev default.
+- **Strict RBAC**: Both `/api/v1/admin/*` and legacy `/admin/*` endpoints require a valid `admin` role JWT (`require_admin`).
+
 ### Public v1 API (`/api/v1`)
 
 | Group | Endpoints |
 |---|---|
-| Auth & Profile | `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `GET /api/v1/auth/me`, `GET/PATCH /api/v1/users/profile`, `GET /api/v1/users/bookings` |
+| Auth & Profile | `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, `GET /api/v1/auth/me`, `GET/PATCH /api/v1/users/profile`, `GET /api/v1/users/bookings` |
 | Discovery | `GET /api/v1/domains`, `GET /api/v1/domains/{domain_name}`, `GET /api/v1/availability/{domain_name}` |
 | Bookings | `POST /api/v1/bookings`, `GET /api/v1/bookings/{booking_id}`, `POST /api/v1/bookings/{booking_id}/pay`, `POST /api/v1/bookings/{booking_id}/commit`, `POST /api/v1/bookings/{booking_id}/cancel`, `POST /api/v1/bookings/{booking_id}/reschedule` |
+| Payments & Webhooks | `POST /api/v1/bookings/{booking_id}/payment-intent`, `POST /api/v1/payments/webhook` |
 | Queue | `GET /api/v1/queue/{message_id}` |
+
+#### Payment Intent & HMAC Webhook Verification
+
+1. `POST /api/v1/bookings/{booking_id}/payment-intent` creates/reuses a pending `Payment` record (`provider_ref`, `amount`, `currency`) and returns a canonical HMAC-SHA256 `hmac_signature`.
+2. `POST /api/v1/payments/webhook` validates the `X-Webhook-Signature` header (`hmac.compare_digest` using `PAYMENT_WEBHOOK_SECRET` against the raw body or canonical `booking_id:provider_ref:amount:currency`), rejects missing/invalid signatures with `401`, marks the payment `verified`, commits the booking atomically, and writes an `AuditLog` (`payment.webhook_verified`).
 
 ### RBAC-Protected Admin v1 API (`/api/v1/admin`)
 
-Requires a valid `admin` JWT (issued by `POST /api/v1/admin/auth/login`; `GET /api/v1/admin/auth/me`):
+Requires a valid `admin` JWT (issued by `POST /api/v1/admin/auth/login` / rotated via `POST /api/v1/admin/auth/refresh`; `GET /api/v1/admin/auth/me`):
 
 - **Operations & Bookings**: `GET /api/v1/admin/dashboard/overview`, `GET /api/v1/admin/bookings`, `POST /api/v1/admin/bookings/{id}/force-cancel`, `POST /api/v1/admin/bookings/{id}/force-confirm`
 - **Domain & Strategy Config**: `GET/POST /api/v1/admin/domains`, `PUT /api/v1/admin/domains/{domain}`, `GET /api/v1/admin/configurations`, `PUT /api/v1/admin/configurations/{domain}`, `GET/PUT /api/v1/admin/seats/{domain}`, `GET/PUT /api/v1/admin/capacity/{domain}`, `GET/PUT /api/v1/admin/slots/{domain}`, `GET/PUT /api/v1/admin/resources/{domain}`, `GET/PUT /api/v1/admin/inventory/{domain}`
@@ -221,34 +256,51 @@ Requires a valid `admin` JWT (issued by `POST /api/v1/admin/auth/login`; `GET /a
 ### Real-Time SSE Streams
 
 - `GET /api/v1/stream/availability/{domain_name}` — Streams JSON availability snapshots whenever state changes (2 s poll interval with `: ping` heartbeats).
-- `GET /api/v1/admin/stream` — RBAC-protected stream emitting live admin overview telemetry every 3 s.
+- `POST /api/v1/admin/stream-ticket` -> `GET /api/v1/admin/stream?ticket=...` — Issues a 60 s single-use SSE ticket (never exposing JWTs in URLs) and streams live admin overview telemetry every 3 s.
 
 ### Legacy Compatibility Routes
 
-Maintained for backward compatibility alongside `/api/v1`:
+Maintained alongside `/api/v1` (with `/admin/*` gated by `require_admin`):
 - `POST /bookings`, `GET /bookings/{booking_id}`, `POST /bookings/{booking_id}/commit`, `POST /bookings/{booking_id}/cancel`, `GET /queue/{message_id}`
 - `GET /admin/stats`, `GET /admin/bookings`, `GET /admin/rate-limits`, `GET /admin/fraud-scores`, `GET /admin/anomaly-alerts`, `GET /admin/queue-status`
 
 ---
 
-## Testing
+## Testing & CI
 
-Run the automated test suite:
+### Backend Tests
 
 ```bash
 pytest tests/
 ```
 
-Verbose output:
+End-to-end verification scripts (isolated temporary SQLite / TestClient):
 
 ```bash
-pytest -v tests/
+python verify_api.py
+python verify_queue.py
+python verify_anomaly.py
 ```
 
 Test modules in `tests/`:
 - `tests/test_strategies.py` — Unit tests for all 5 booking strategies and hold/cancellation/overlap rules
-- `tests/test_api_v1_and_concurrency.py` — v1 auth/RBAC, booking lifecycle, idempotency, concurrency locking, and admin ops
+- `tests/test_api_v1_and_concurrency.py` — v1 auth/RBAC, refresh rotation, SSE tickets, HMAC webhooks, Postgres/Alembic checks, concurrency locking, and admin ops
 - `tests/test_engine.py` — Core `BookingEngine` reservation and capacity tests
-- `tests/test_fraud_scoring.py` — Stage 1 pre-filter and Stage 2 LLM fraud scoring tests
+- `tests/test_fraud_scoring.py` — Stage 1 pre-filter (including timezone-aware odd-hour checks) and Stage 2 LLM fraud scoring tests
 - `tests/test_anomaly_detector.py` — Rolling-window `μ + 3σ` anomaly detection tests
-- `tests/test_concurrency_controller.py` — AIMD concurrency controller policy tests
+- `tests/test_concurrency_controller.py` — AIMD concurrency controller and worker utilization tests
+
+### Frontend Tests & Lint
+
+```bash
+cd apps/customer && npm test && npx oxlint src && cd ../..
+cd apps/admin && npm test && npx oxlint src && cd ../..
+```
+
+Both suites use Node's built-in test runner (`node --test tests`) to verify token persistence, single-flight refresh rotation, SSE ticket streaming, and error handling.
+
+### CI Pipeline
+
+`.github/workflows/ci.yml` runs on pushes and pull requests to `main`:
+- **Backend**: `python -m compileall -q src`, `alembic upgrade head` on SQLite, and `pytest tests/`
+- **Frontend**: `npm test` and `npm run build` for both `apps/customer` and `apps/admin`

@@ -1,6 +1,6 @@
 import yaml
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, Optional
 
 config_path = os.path.join(os.path.dirname(__file__), '../../config/fraud_rules.yaml')
@@ -14,14 +14,21 @@ _VELOCITY_FLAG_THRESHOLD = 3   # flag if same user books 3+ times in 60s
 _VELOCITY_BLOCK_THRESHOLD = 8  # block if same user books 8+ times in 60s
 
 
-def _check_velocity(user_id: str) -> str:
+def _utc_now(now: Optional[datetime] = None) -> datetime:
+    ref = now if now is not None else datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        return ref.replace(tzinfo=timezone.utc)
+    return ref.astimezone(timezone.utc)
+
+
+def _check_velocity(user_id: str, now: Optional[datetime] = None) -> str:
     """Track booking rate per user. Returns 'block', 'flag', or 'pass'."""
-    now = datetime.now(timezone.utc).timestamp()
+    now_ts = _utc_now(now).timestamp()
     timestamps = _velocity.get(user_id, [])
 
     # Keep only timestamps within the window
-    timestamps = [t for t in timestamps if now - t < _VELOCITY_WINDOW_SECS]
-    timestamps.append(now)
+    timestamps = [t for t in timestamps if now_ts - t < _VELOCITY_WINDOW_SECS]
+    timestamps.append(now_ts)
     _velocity[user_id] = timestamps
 
     count = len(timestamps)
@@ -42,10 +49,27 @@ def _check_impossible_travel(extra: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _check_odd_hour() -> Optional[str]:
-    """Flag bookings made between 1AM and 4AM UTC — unusual for legitimate users."""
-    hour = datetime.now(timezone.utc).hour
-    if 1 <= hour < 4:
+def _check_odd_hour(
+    extra: Optional[Dict[str, Any]] = None,
+    now: Optional[datetime] = None,
+) -> Optional[str]:
+    """Flag bookings made during configured local/UTC odd hours (default 1AM-4AM)."""
+    ref_utc = _utc_now(now)
+    tz_offset_mins = (extra or {}).get('tz_offset_mins')
+    if tz_offset_mins is not None:
+        ref_local = ref_utc + timedelta(minutes=float(tz_offset_mins))
+        hour = ref_local.hour
+    else:
+        hour = ref_utc.hour
+
+    odd_range = RULES.get('pre_filter', {}).get('odd_hour_range', [1, 4])
+    start_h, end_h = int(odd_range[0]), int(odd_range[1])
+    if start_h <= end_h:
+        is_odd = start_h <= hour < end_h
+    else:
+        is_odd = hour >= start_h or hour < end_h
+
+    if is_odd:
         return 'flag'
     return None
 
@@ -60,15 +84,18 @@ def _check_bulk_resource(extra: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def evaluate_pre_filter(user_id: str,
-                        extra_data: Optional[Dict[str, Any]]) -> str:
+def evaluate_pre_filter(
+    user_id: str,
+    extra_data: Optional[Dict[str, Any]],
+    now: Optional[datetime] = None,
+) -> str:
     """
     Returns 'pass', 'flag', or 'block'.
 
     Decision is made entirely server-side — clients should NOT send
     'is_suspicious' to influence this outcome.
     """
-    extra = extra_data or {}
+    extra = extra_data if extra_data is not None else {}
 
     # 1. Blacklist check
     if user_id in RULES['pre_filter']['blacklisted_users']:
@@ -80,7 +107,7 @@ def evaluate_pre_filter(user_id: str,
         return 'block'
 
     # 3. Booking velocity (bot/scalper detection)
-    velocity_result = _check_velocity(user_id)
+    velocity_result = _check_velocity(user_id, now=now)
     if velocity_result == 'block':
         return 'block'
 
@@ -90,7 +117,7 @@ def evaluate_pre_filter(user_id: str,
     if velocity_result == 'flag':
         flags.append('high_velocity')
 
-    if _check_odd_hour() == 'flag':
+    if _check_odd_hour(extra, now=now) == 'flag':
         flags.append('odd_hour')
 
     if _check_bulk_resource(extra) == 'flag':

@@ -3,11 +3,15 @@ Versioned REST & SSE API routers (/api/v1/...) for Customer & Admin applications
 """
 
 import asyncio
+from contextlib import nullcontext
+from datetime import datetime, timezone
+import hashlib
+import hmac
 import json
+import os
+from pathlib import Path
 import time
 import uuid
-from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import yaml
@@ -17,6 +21,7 @@ from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from src.concurrency_controller.signal_collector import accumulator
+from src.data.database import is_sqlite
 from src.data.models import (
     AnomalyAlert,
     AuditLog,
@@ -33,17 +38,22 @@ from src.engine.config_loader import load_domain_config
 from src.engine.domain_adapter import DomainConfig
 from src.fraud_scoring import pre_filter as fraud_pre_filter
 from src.gateway.auth import (
+    consume_sse_ticket,
     create_access_token,
+    create_refresh_token,
+    create_sse_ticket,
     get_current_user,
     get_db,
     get_domain_lock,
     get_optional_user,
     hash_password,
     require_admin,
+    rotate_refresh_token,
     verify_password,
 )
 from src.gateway.middleware import (
     _get_redis,
+    enforce_auth_rate_limit,
     get_rate_limit_config,
     rate_limiter,
     update_rate_limit_config,
@@ -58,14 +68,18 @@ from src.gateway.request_schema import (
     DomainConfigUpdate,
     InventoryUpdateRequest,
     LoginRequest,
+    PaymentIntentRequest,
     PaymentRequest,
+    PaymentWebhookRequest,
     PlatformSettingsUpdate,
     RateLimitConfigUpdate,
+    RefreshTokenRequest,
     RegisterRequest,
     RescheduleRequest,
     ResourcesUpdateRequest,
     SeatLayoutUpdateRequest,
     SlotConfigUpdateRequest,
+    StreamTicketResponse,
     TokenResponse,
     UserProfileUpdate,
     UserResponse,
@@ -74,6 +88,22 @@ from src.gateway.request_schema import (
 DOMAINS_DIR = Path("config/domains")
 FRAUD_RULES_PATH = Path("config/fraud_rules.yaml")
 ANOMALY_RULES_PATH = Path("config/anomaly_rules.yaml")
+_DEV_DEFAULT_WEBHOOK_SECRET = "dev-insecure-webhook-secret-change-in-prod"
+
+
+def _get_webhook_secret() -> str:
+    return os.getenv("PAYMENT_WEBHOOK_SECRET", _DEV_DEFAULT_WEBHOOK_SECRET)
+
+
+def _compute_canonical_webhook_hmac(
+    booking_id: uuid.UUID,
+    provider_ref: str,
+    amount: float,
+    currency: str = "USD",
+) -> str:
+    secret = _get_webhook_secret().encode("utf-8")
+    msg = f"{booking_id}:{provider_ref}:{float(amount):.2f}:{currency}".encode("utf-8")
+    return hmac.new(secret, msg, hashlib.sha256).hexdigest()
 
 public_router = APIRouter(prefix="/api/v1", tags=["v1-public"])
 admin_router = APIRouter(
@@ -82,6 +112,7 @@ admin_router = APIRouter(
     dependencies=[Depends(require_admin)],
 )
 admin_auth_router = APIRouter(prefix="/api/v1/admin/auth", tags=["v1-admin-auth"])
+admin_stream_router = APIRouter(prefix="/api/v1/admin", tags=["v1-admin-stream"])
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -273,7 +304,8 @@ def _assert_booking_access(booking: Booking, current_user: Optional[User]) -> No
 
 
 @public_router.post("/auth/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
-def register_customer(payload: RegisterRequest, db: Session = Depends(get_db)):
+def register_customer(payload: RegisterRequest, request: Request, db: Session = Depends(get_db)):
+    enforce_auth_rate_limit(request, "register")
     existing = db.query(User).filter(User.email == payload.email).first()
     if existing:
         raise HTTPException(status_code=409, detail="An account with this email already exists")
@@ -292,11 +324,13 @@ def register_customer(payload: RegisterRequest, db: Session = Depends(get_db)):
     db.refresh(user)
 
     token = create_access_token({"sub": str(user.id), "email": user.email, "role": user.role})
-    return TokenResponse(access_token=token, user=_serialize_user(user))
+    refresh = create_refresh_token(str(user.id), user.role)
+    return TokenResponse(access_token=token, refresh_token=refresh, user=_serialize_user(user))
 
 
 @public_router.post("/auth/login", response_model=TokenResponse)
-def login_user(payload: LoginRequest, db: Session = Depends(get_db)):
+def login_user(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    enforce_auth_rate_limit(request, "login")
     user = db.query(User).filter(User.email == payload.email).first()
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
@@ -304,7 +338,15 @@ def login_user(payload: LoginRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=403, detail="Account is disabled")
 
     token = create_access_token({"sub": str(user.id), "email": user.email, "role": user.role})
-    return TokenResponse(access_token=token, user=_serialize_user(user))
+    refresh = create_refresh_token(str(user.id), user.role)
+    return TokenResponse(access_token=token, refresh_token=refresh, user=_serialize_user(user))
+
+
+@public_router.post("/auth/refresh", response_model=TokenResponse)
+def refresh_user_token(payload: RefreshTokenRequest, request: Request, db: Session = Depends(get_db)):
+    enforce_auth_rate_limit(request, "refresh")
+    user, new_access, new_refresh = rotate_refresh_token(payload.refresh_token, db)
+    return TokenResponse(access_token=new_access, refresh_token=new_refresh, user=_serialize_user(user))
 
 
 @public_router.get("/auth/me", response_model=UserResponse)
@@ -526,7 +568,7 @@ async def create_booking_v1(
                 db.rollback()
 
     domain_engine = engines[booking.domain]
-    domain_lock = get_domain_lock(booking.domain)
+    domain_lock = get_domain_lock(booking.domain) if is_sqlite(db.get_bind()) else nullcontext()
     try:
         if booking.resource_ids:
             with domain_lock:
@@ -577,6 +619,201 @@ async def create_booking_v1(
 
         return _serialize_booking(new_booking, config=domain_engine.config)
 
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@public_router.post("/bookings/{booking_id}/payment-intent")
+def create_payment_intent_v1(
+    booking_id: uuid.UUID,
+    request: Request,
+    payload: Optional[PaymentIntentRequest] = None,
+    current_user: Optional[User] = Depends(get_optional_user),
+    db: Session = Depends(get_db),
+):
+    engines = _get_engines(request)
+    booking = state_store.get_booking_for_update(db, booking_id)
+    if not booking:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Booking not found")
+
+    _assert_booking_access(booking, current_user)
+    domain_engine = engines.get(booking.domain)
+    if not domain_engine:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Unknown domain on booking")
+
+    if booking.status == "pending":
+        hold_exp = ensure_tzaware(booking.hold_expires_at)
+        if hold_exp and hold_exp <= datetime.now(timezone.utc):
+            booking.status = "expired"
+            db.commit()
+            raise HTTPException(status_code=400, detail="Hold has expired")
+    elif booking.status == "confirmed":
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Booking is already confirmed")
+    else:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=f"Cannot create payment intent for booking in status {booking.status}")
+
+    req = payload or PaymentIntentRequest()
+    qty = booking.quantity if booking.quantity is not None else 1
+    computed_amount = _compute_booking_amount(
+        domain_engine.config, booking.resource_id, qty, booking.extra_data
+    )
+    final_amount = float(req.amount) if req.amount is not None else computed_amount
+
+    existing = (
+        db.query(Payment)
+        .filter(Payment.booking_id == booking.id, Payment.status == "pending")
+        .order_by(Payment.created_at.desc())
+        .first()
+    )
+    if existing:
+        payment = existing
+        payment.amount = final_amount
+        payment.currency = req.currency
+    else:
+        payment = Payment(
+            booking_id=booking.id,
+            user_id=booking.user_id,
+            amount=final_amount,
+            currency=req.currency,
+            status="pending",
+            provider_ref=f"pi_{uuid.uuid4().hex[:16]}",
+        )
+        db.add(payment)
+
+    db.commit()
+    db.refresh(payment)
+    hmac_sig = _compute_canonical_webhook_hmac(
+        booking.id,
+        payment.provider_ref or "",
+        float(payment.amount),
+        payment.currency,
+    )
+    return {
+        "payment_id": str(payment.id),
+        "booking_id": str(booking.id),
+        "provider_ref": payment.provider_ref,
+        "amount": payment.amount,
+        "currency": payment.currency,
+        "status": payment.status,
+        "hmac_signature": hmac_sig,
+    }
+
+
+@public_router.post("/payments/webhook")
+async def payment_webhook_v1(request: Request, db: Session = Depends(get_db)):
+    raw_body = await request.body()
+    sig_header = request.headers.get("X-Webhook-Signature", "").strip()
+    if sig_header.startswith("sha256="):
+        sig_header = sig_header[len("sha256="):].strip()
+    if not sig_header:
+        raise HTTPException(status_code=401, detail="Missing X-Webhook-Signature")
+
+    try:
+        body_dict = json.loads(raw_body.decode("utf-8"))
+        payload = PaymentWebhookRequest(**body_dict)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid webhook payload: {exc}")
+
+    secret = _get_webhook_secret().encode("utf-8")
+    expected_raw = hmac.new(secret, raw_body, hashlib.sha256).hexdigest()
+    expected_canonical = (
+        _compute_canonical_webhook_hmac(
+            payload.booking_id,
+            payload.provider_ref,
+            float(payload.amount),
+            payload.currency,
+        )
+        if payload.amount is not None
+        else None
+    )
+    if not (
+        hmac.compare_digest(sig_header, expected_raw)
+        or (expected_canonical is not None and hmac.compare_digest(sig_header, expected_canonical))
+    ):
+        raise HTTPException(status_code=401, detail="Invalid X-Webhook-Signature")
+
+    engines = _get_engines(request)
+    booking = state_store.get_booking_for_update(db, payload.booking_id)
+    if not booking:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Booking not found")
+
+    domain_engine = engines.get(booking.domain)
+    if not domain_engine:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Unknown domain on booking")
+
+    payment = (
+        db.query(Payment)
+        .filter(Payment.booking_id == booking.id, Payment.provider_ref == payload.provider_ref)
+        .first()
+    )
+    if not payment:
+        payment = (
+            db.query(Payment)
+            .filter(Payment.booking_id == booking.id)
+            .order_by(Payment.created_at.desc())
+            .first()
+        )
+
+    try:
+        if payload.status == "verified":
+            confirmed = domain_engine.commit(db, booking.id, booking=booking)
+            qty = confirmed.quantity if confirmed.quantity is not None else 1
+            computed_amount = _compute_booking_amount(
+                domain_engine.config, confirmed.resource_id, qty, confirmed.extra_data
+            )
+            final_amount = float(payload.amount) if payload.amount is not None else computed_amount
+            if payment is None:
+                payment = Payment(
+                    booking_id=confirmed.id,
+                    user_id=confirmed.user_id,
+                    amount=final_amount,
+                    currency=payload.currency,
+                    status="verified",
+                    provider_ref=payload.provider_ref,
+                )
+                db.add(payment)
+            else:
+                payment.status = "verified"
+                payment.provider_ref = payload.provider_ref
+                if payload.amount is not None:
+                    payment.amount = float(payload.amount)
+        else:
+            if payment is None:
+                payment = Payment(
+                    booking_id=booking.id,
+                    user_id=booking.user_id,
+                    amount=float(payload.amount or 0.0),
+                    currency=payload.currency,
+                    status="failed",
+                    provider_ref=payload.provider_ref,
+                )
+                db.add(payment)
+            else:
+                payment.status = "failed"
+            confirmed = booking
+
+        audit_action = (
+            "payment.webhook_verified" if payload.status == "verified" else "payment.webhook_failed"
+        )
+        _record_audit(
+            db,
+            "payment_webhook",
+            "system",
+            audit_action,
+            "booking",
+            str(booking.id),
+            {"provider_ref": payload.provider_ref, "status": payload.status, "amount": payment.amount},
+        )
+        db.commit()
+        db.refresh(payment)
+        return _serialize_booking(confirmed, config=domain_engine.config, payment=payment)
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
@@ -821,7 +1058,8 @@ async def stream_availability(
 
 
 @admin_auth_router.post("/login", response_model=TokenResponse)
-def admin_login(payload: LoginRequest, db: Session = Depends(get_db)):
+def admin_login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    enforce_auth_rate_limit(request, "admin_login")
     user = db.query(User).filter(User.email == payload.email).first()
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid credentials")
@@ -834,12 +1072,26 @@ def admin_login(payload: LoginRequest, db: Session = Depends(get_db)):
     db.commit()
 
     token = create_access_token({"sub": str(user.id), "email": user.email, "role": user.role})
-    return TokenResponse(access_token=token, user=_serialize_user(user))
+    refresh = create_refresh_token(str(user.id), user.role)
+    return TokenResponse(access_token=token, refresh_token=refresh, user=_serialize_user(user))
+
+
+@admin_auth_router.post("/refresh", response_model=TokenResponse)
+def admin_refresh(payload: RefreshTokenRequest, request: Request, db: Session = Depends(get_db)):
+    enforce_auth_rate_limit(request, "admin_refresh")
+    user, new_access, new_refresh = rotate_refresh_token(payload.refresh_token, db, require_role="admin")
+    return TokenResponse(access_token=new_access, refresh_token=new_refresh, user=_serialize_user(user))
 
 
 @admin_auth_router.get("/me", response_model=UserResponse)
 def admin_me(current_admin: User = Depends(require_admin)):
     return _serialize_user(current_admin)
+
+
+@admin_router.post("/stream-ticket", response_model=StreamTicketResponse)
+def issue_admin_stream_ticket(current_admin: User = Depends(require_admin)):
+    ticket = create_sse_ticket(str(current_admin.id), ttl_secs=60)
+    return StreamTicketResponse(ticket=ticket, expires_in=60)
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -1693,6 +1945,8 @@ def admin_ack_alert(
 @admin_router.get("/system/health")
 def admin_system_health(request: Request, db: Session = Depends(get_db)):
     engines = _get_engines(request)
+    bind = db.get_bind()
+    dialect = getattr(getattr(bind, "dialect", None), "name", "sqlite")
 
     db_ok = False
     db_latency_ms = None
@@ -1706,9 +1960,11 @@ def admin_system_health(request: Request, db: Session = Depends(get_db)):
 
     redis_ok = False
     redis_latency_ms = None
+    redis_client = None
     try:
         t0 = time.perf_counter()
-        _get_redis().ping()
+        redis_client = _get_redis()
+        redis_client.ping()
         redis_latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         redis_ok = True
     except Exception:
@@ -1717,20 +1973,49 @@ def admin_system_health(request: Request, db: Session = Depends(get_db)):
     rmq_conn = getattr(queue_client_instance, "_connection", None)
     rmq_ok = bool(rmq_conn is not None and not rmq_conn.is_closed)
 
-    bg_tasks = getattr(request.app.state, "bg_tasks", {})
-    workers = {
-        name: {
-            "status": (
-                "failed"
-                if (task.done() and not task.cancelled() and task.exception())
-                else ("stopped" if task.done() else "running")
-            ),
-            "running": not task.done(),
-            "cancelled": task.cancelled(),
-            "error": str(task.exception()) if (task.done() and not task.cancelled() and task.exception()) else None,
+    embedded_workers = os.getenv("EMBEDDED_WORKERS", "true").lower() == "true"
+    if embedded_workers:
+        bg_tasks = getattr(request.app.state, "bg_tasks", {})
+        workers: Dict[str, Any] = {
+            "mode": "embedded",
+            **{
+                name: {
+                    "status": (
+                        "failed"
+                        if (task.done() and not task.cancelled() and task.exception())
+                        else ("stopped" if task.done() else "running")
+                    ),
+                    "running": not task.done(),
+                    "cancelled": task.cancelled(),
+                    "error": str(task.exception()) if (task.done() and not task.cancelled() and task.exception()) else None,
+                }
+                for name, task in bg_tasks.items()
+            },
         }
-        for name, task in bg_tasks.items()
-    }
+    else:
+        hb_data: Optional[Dict[str, Any]] = None
+        if redis_client is not None:
+            try:
+                raw_hb = redis_client.get("worker:heartbeat")
+                if raw_hb:
+                    hb_data = json.loads(raw_hb)
+            except Exception:
+                hb_data = None
+        hb_alive = bool(hb_data)
+        workers = {
+            "mode": "standalone",
+            "heartbeat_present": hb_alive,
+            "heartbeat": hb_data,
+            "standalone_worker": {
+                "status": "running" if hb_alive else "down",
+                "running": hb_alive,
+                "detail": (
+                    f"pid={hb_data.get('pid')} workers={hb_data.get('worker_count')}"
+                    if hb_data
+                    else "No active Redis worker:heartbeat"
+                ),
+            },
+        }
 
     lats = list(accumulator.latencies_ms)
     tot = accumulator.total_count
@@ -1743,13 +2028,22 @@ def admin_system_health(request: Request, db: Session = Depends(get_db)):
     started_at = getattr(request.app.state, "started_at", None)
     uptime_secs = round(time.time() - started_at, 1) if started_at else None
 
+    db_info = {
+        "status": "up" if db_ok else "down",
+        "engine": dialect,
+        "dialect": dialect,
+        "detail": "SQLite WAL" if dialect == "sqlite" else f"{dialect} (pool_pre_ping)",
+        "latency_ms": db_latency_ms,
+    }
+
     overall = "healthy" if (db_ok and redis_ok and rmq_ok) else "degraded"
     return {
         "status": overall,
         "uptime_secs": uptime_secs,
+        "database": db_info,
         "services": {
             "backend": {"status": "up", "detail": "FastAPI Uvicorn"},
-            "database": {"status": "up" if db_ok else "down", "engine": "sqlite", "detail": "SQLite WAL", "latency_ms": db_latency_ms},
+            "database": db_info,
             "redis": {"status": "up" if redis_ok else "down", "latency_ms": redis_latency_ms},
             "rabbitmq": {"status": "up" if rmq_ok else "down"},
         },
@@ -1894,10 +2188,26 @@ def admin_update_settings(
     return admin_get_settings()
 
 
-@admin_router.get("/stream")
-async def admin_telemetry_stream(request: Request):
+@admin_stream_router.get("/stream")
+async def admin_telemetry_stream(
+    request: Request,
+    ticket: Optional[str] = Query(default=None),
+):
+    user_id = consume_sse_ticket(ticket)
     engines = _get_engines(request)
     session_factory = request.app.state.session_local
+
+    # Verify the ticket owner is still an active admin
+    check_db = session_factory()
+    try:
+        user_uuid = uuid.UUID(user_id)
+        admin_user = check_db.query(User).filter(User.id == user_uuid).first()
+        if not admin_user or not admin_user.is_active or admin_user.role != "admin":
+            raise HTTPException(status_code=403, detail="Administrator access required")
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Invalid SSE ticket subject")
+    finally:
+        check_db.close()
 
     async def event_generator():
         try:
